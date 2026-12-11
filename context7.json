@@ -1,0 +1,6 @@
+{
+  "url": "https://context7.com/cpp-linter/cpp-linter-hooks",
+  "public_key": "pk_u528XdcFFnB13gFlEqEJc",
+  "excludeFolders": ["testing"],
+  "excludeFiles": ["AGENTS.md", "CONTRIBUTING.md", "SECURITY.md"]
+}
