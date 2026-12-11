@@ -50,7 +50,8 @@ Releases are tagged by maintainers. Versioning follows
 [setuptools-scm](https://github.com/pypa/setuptools-scm) — the version is
 derived from git tags automatically.
 
-Release Drafter keeps a draft of the next release. Whenever the `rev:` in the
-README examples differs from that draft's tag, a bot PR named
-`docs: use vX.Y.Z in README` updates it. Merge that PR first, then publish the
-draft release, so the tag and the PyPI page show the new version.
+Release Drafter keeps a draft of the next release; publishing it releases to
+PyPI. Then the cpp-linter-publisher App opens `docs: use vX.Y.Z in README`,
+which sets the `rev:` in the README examples to the new tag and merges itself
+when the "All checks pass" check passes, so the README never names a version
+that is not released yet.

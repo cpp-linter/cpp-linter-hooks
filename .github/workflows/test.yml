@@ -57,3 +57,19 @@ jobs:
         run: bash testing/run.sh
         env:
           RUNNER: prek
+
+  # The one check that main's ruleset requires, so auto-merge waits for the
+  # whole test matrix.
+  all-pass:
+    name: All checks pass
+    if: always()
+    needs: [test]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check the test results
+        env:
+          RESULT: ${{ needs.test.result }}
+        run: |
+          echo "test: $RESULT"
+          [ "$RESULT" = success ]

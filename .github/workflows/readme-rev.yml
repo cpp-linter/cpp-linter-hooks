@@ -1,0 +1,99 @@
+name: Update README rev
+
+# When a release is published, the cpp-linter-publisher App opens a pull
+# request that sets the `rev:` in the README examples to the new tag and
+# turns on auto-merge, so the README on main only ever names a released
+# version. With the App's token, GitHub runs CI on the pull request, and the
+# pull request merges itself once main's required checks pass.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  readme-rev:
+    if: github.repository == 'cpp-linter/cpp-linter-hooks'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get the latest release tag
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # The latest release, not the one in the event: publishing a patch
+          # of an older line must not move the README back.
+          tag=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The latest release tag '$tag' is not vX.Y.Z"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Use the tag in the README examples
+        env:
+          TAG: ${{ steps.latest.outputs.tag }}
+        run: |
+          sed -E -i "s/^([[:space:]]*rev: )v[0-9]+\.[0-9]+\.[0-9]+/\1${TAG}/" \
+            README.md examples/*/README.md
+          git diff --stat
+
+      # The App's token makes GitHub start CI on the pull request, and lets
+      # auto-merge merge it as the App.
+      - name: Get a cpp-linter-publisher token
+        id: app
+        if: vars.RELEASE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write # push the branch, merge
+          permission-pull-requests: write # open the pull request, turn on auto-merge
+
+      - name: Open or update the pull request
+        id: pr
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ steps.app.outputs.token || github.token }}
+          sign-commits: true
+          branch: bump-readme-rev
+          delete-branch: true
+          commit-message: "docs: use ${{ steps.latest.outputs.tag }} in README"
+          title: "docs: use ${{ steps.latest.outputs.tag }} in README"
+          body: |
+            Sets `rev:` in the README examples to `${{ steps.latest.outputs.tag }}`, the latest
+            [release](https://github.com/cpp-linter/cpp-linter-hooks/releases/latest).
+          labels: |
+            documentation
+            skip-changelog
+
+      # Auto-merge waits for the checks that main's rules require, so it is
+      # turned on only when main requires one.
+      - name: Turn on auto-merge
+        if: steps.app.outputs.token != '' && steps.pr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.pull-request-number }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          checks=$(gh api "repos/$GH_REPO/rules/branches/$BRANCH" \
+            --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] | length')
+          if [ "$checks" -eq 0 ]; then
+            echo "::warning::$BRANCH requires no status check, so auto-merge stays off: merge #$PR by hand when CI passes, or require \"All checks pass\" in a ruleset."
+            exit 0
+          fi
+          gh pr merge "$PR" --auto --squash
