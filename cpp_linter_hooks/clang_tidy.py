@@ -15,6 +15,7 @@ from cpp_linter_hooks.changed_lines import (
     diff_range,
     normalize,
 )
+from cpp_linter_hooks.tidy_cache import TidyCache, cache_dir
 from cpp_linter_hooks.util import file_argument, resolve_install_with_diagnostics
 
 COMPILE_DB_SEARCH_DIRS = ["build", "out", "cmake-build-debug", "_build", "builddir"]
@@ -178,6 +179,15 @@ parser.add_argument(
     "-v", "--verbose", action="store_true", help="Enable verbose output"
 )
 parser.add_argument("--fix", action="store_true", help="Apply fixes in place (-fix)")
+parser.add_argument(
+    "--no-cache",
+    action="store_true",
+    dest="no_cache",
+    help=(
+        "Run clang-tidy on every file, without reusing the results of files "
+        "that did not change since an earlier run"
+    ),
+)
 parser.add_argument(
     "--all-lines",
     action="store_true",
@@ -426,19 +436,33 @@ def _set_macos_sdkroot(verbose: bool) -> None:
             print(f"Using the macOS SDK in {sdk} (SDKROOT)", file=sys.stderr)
 
 
-def _exec_clang_tidy(command) -> tuple[int, str]:
-    """Run clang-tidy and return (retval, output)."""
+def _run_process(command: list[str]) -> tuple[int, str]:
+    """Run clang-tidy and return its exit code and output."""
+    sp = subprocess.run(command, capture_output=True, encoding="utf-8", check=False)
+    return sp.returncode, (sp.stdout or "") + (sp.stderr or "")
+
+
+def _result(returncode: int, output: str) -> tuple[int, str]:
+    """Turn clang-tidy's exit code and output into the hook's result."""
+    if NO_CHECKS_ERROR in output:
+        # Keep the error line, not the whole --help text that follows it.
+        return 1, NO_CHECKS_ERROR
+    output = _append_guidance(output)
+    retval = 1 if returncode != 0 or "warning:" in output or "error:" in output else 0
+    return retval, output
+
+
+def _exec_clang_tidy(command, cache: TidyCache | None = None) -> tuple[int, str]:
+    """Run clang-tidy and return (retval, output).
+
+    With a *cache*, the command checks one file, which comes right before
+    any ``--`` and compiler arguments.
+    """
     try:
-        sp = subprocess.run(command, capture_output=True, encoding="utf-8", check=False)
-        output = (sp.stdout or "") + (sp.stderr or "")
-        if NO_CHECKS_ERROR in output:
-            # Keep the error line, not the whole --help text that follows it.
-            return 1, NO_CHECKS_ERROR
-        output = _append_guidance(output)
-        retval = (
-            1 if sp.returncode != 0 or "warning:" in output or "error:" in output else 0
-        )
-        return retval, output
+        if cache is None:
+            return _result(*_run_process(command))
+        end = command.index("--") if "--" in command else len(command)
+        return _result(*cache.run(command, command[end - 1], _run_process))
     except OSError as e:
         # For example a missing executable, or a command line that is too long.
         return 1, str(e)
@@ -626,17 +650,43 @@ def _combine_results(results: list[tuple[int, str]]) -> tuple[int, str]:
     return retval, _combine_outputs(results)
 
 
+def _file_command(
+    command_prefix: list[str],
+    source_file: str,
+    lines: dict[str, LineRanges] | None,
+    compiler_args: tuple[str, ...],
+) -> list[str]:
+    """Build the command that checks one file, with its own line filter."""
+    line_filter = (
+        []
+        if lines is None
+        else [_line_filter_option({source_file: lines[source_file]})]
+    )
+    return [*command_prefix, *line_filter, source_file, *compiler_args]
+
+
 def _exec_serial_clang_tidy(
     command_prefix: list[str],
     source_files: list[str],
     lines: dict[str, LineRanges] | None,
     compiler_args: tuple[str, ...] = (),
+    cache: TidyCache | None = None,
 ) -> tuple[int, str]:
     """Run clang-tidy over all source files, in one command when possible.
 
     *compiler_args* is ``--`` and the compiler arguments after it, which go
-    after the source files.
+    after the source files. With a *cache*, each file gets its own command, so
+    that its result can be reused.
     """
+    if cache is not None:
+        return _combine_results(
+            [
+                _exec_clang_tidy(
+                    _file_command(command_prefix, f, lines, compiler_args), cache
+                )
+                for f in source_files
+            ]
+        )
     if lines is None:
         return _exec_clang_tidy([*command_prefix, *source_files, *compiler_args])
     # Several commands only for very large commits; they run one after another,
@@ -657,19 +707,16 @@ def _exec_parallel_clang_tidy(
     jobs: int,
     lines: dict[str, LineRanges] | None = None,
     compiler_args: tuple[str, ...] = (),
+    cache: TidyCache | None = None,
 ) -> tuple[int, str]:
     """Run clang-tidy over source files in parallel and combine the results."""
 
     def run_file(source_file: str) -> tuple[int, str]:
         """Run clang-tidy for a single source file, with its own line filter."""
-        line_filter = (
-            []
-            if lines is None
-            else [_line_filter_option({source_file: lines[source_file]})]
-        )
-        return _exec_clang_tidy(
-            [*command_prefix, *line_filter, source_file, *compiler_args]
-        )
+        command = _file_command(command_prefix, source_file, lines, compiler_args)
+        if cache is None:
+            return _exec_clang_tidy(command)
+        return _exec_clang_tidy(command, cache)
 
     with ThreadPoolExecutor(max_workers=min(jobs, len(source_files))) as executor:
         results = list(executor.map(run_file, source_files))
@@ -757,6 +804,13 @@ def run_clang_tidy(args=None) -> tuple[int, str]:
     # may attempt to modify the same header file concurrently.
     unsafe_parallel = hook_args.fix or bool(names & FIX_NAMES)
 
+    # A run that changes files cannot be replayed from the cache.
+    cache = None
+    if not hook_args.no_cache and not unsafe_parallel:
+        root = cache_dir()
+        if root is not None:
+            cache = TidyCache(root, executable, compile_db_path)
+
     if hook_args.jobs > 1 and len(source_files) > 1 and not unsafe_parallel:
         retval, output = _exec_parallel_clang_tidy(
             [executable] + clang_tidy_args,
@@ -764,10 +818,17 @@ def run_clang_tidy(args=None) -> tuple[int, str]:
             hook_args.jobs,
             lines,
             compiler_args,
+            cache,
         )
     else:
         retval, output = _exec_serial_clang_tidy(
-            [executable] + clang_tidy_args, source_files, lines, compiler_args
+            [executable] + clang_tidy_args, source_files, lines, compiler_args, cache
+        )
+    if cache is not None and hook_args.verbose:
+        print(
+            f"clang-tidy results reused for {cache.hits} of "
+            f"{cache.hits + cache.misses} files; --no-cache checks every file",
+            file=sys.stderr,
         )
 
     if NO_CHECKS_ERROR in output:

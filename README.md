@@ -242,6 +242,15 @@ repos:
         args: [--fix]
 ```
 
+#### Cached results
+
+The hook keeps each file's clang-tidy result in `.git/cpp-linter-hooks/`, and reuses it while the
+file, the headers it includes, the configuration and the arguments stay the same. So running the
+hook again, for example after a failed commit, checks only what changed: on
+[fmt](https://github.com/fmtlib/fmt), 4 changed files took 38 s the first time and 0.4 s the
+second. Runs with `--fix` or `--export-fixes` are not cached. Add `--no-cache` to `args` to check
+every file each time.
+
 ### Compilation database
 
 For CMake or Meson projects, clang-tidy works best with a `compile_commands.json`
