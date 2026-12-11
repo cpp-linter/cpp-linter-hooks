@@ -11,6 +11,7 @@ version you pin, on every developer's machine. They also run with
 
 [Website](https://cpp-linter.github.io/) ·
 [Get started](https://cpp-linter.github.io/getting-started/#before-every-commit) ·
+[AI coding agents](https://cpp-linter.github.io/ai-coding-agents/#on-every-commit) ·
 [Discussions](https://github.com/orgs/cpp-linter/discussions)
 
 ## Quick start
