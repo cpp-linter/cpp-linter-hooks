@@ -18,6 +18,10 @@ Not cached: runs that change files (``-fix``, ``--export-fixes``), files
 compiled with a forced include (``-include``, ``-imacros``) or a response file
 (``-H`` does not list everything they read), the MSVC driver (no ``-H``), and
 results with compiler errors, which can come from a missing generated header.
+
+Like ccache's direct mode, a header that would now be found first (a new file
+earlier in the include path, or one a ``__has_include`` looks for) is not
+noticed until the file or a header it opened changes; ``--no-cache`` helps.
 """
 
 import hashlib
@@ -33,6 +37,8 @@ from pathlib import Path
 FORMAT = 1
 LIST_HEADERS = "--extra-arg=-H"
 # Files next to the checked file, or in a folder above it, that clang-tidy reads.
+# A header's own .clang-tidy counts too: some checks, like
+# readability-identifier-naming, read the options of the header's folder.
 CONFIG_FILES = (
     ".clang-tidy",
     ".clang-format",
@@ -89,7 +95,24 @@ def _write(path: Path, text: str) -> None:
     """Write a file so that a reader never sees it half written."""
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{id(text)}.tmp")
     tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        # Fails on Windows while another hook process reads the file.
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _find_up(folder: str, name: str) -> str | None:
+    """Return the folder, or the nearest one above it, that has a file *name*."""
+    folder = os.path.abspath(folder)
+    while True:
+        if os.path.isfile(os.path.join(folder, name)):
+            return folder
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return None
+        folder = parent
 
 
 def header_path(line: str) -> str | None:
@@ -131,8 +154,11 @@ class TidyCache:
         self.misses = 0
         self._hashes: dict[str, str] = {}
         self._version: str | None = None
-        self._units: dict[str, list] | None = None
-        self._db_hash = ""
+        # Per database folder: its entries by file, its hash, and whether any
+        # entry reads a file that -H does not list.
+        self._databases: dict[str, tuple[dict[str, list], str, bool]] = {}
+        # Per key: the folder that relative -H paths start from, if known.
+        self._folders: dict[str, str | None] = {}
         self._prune()
 
     # --- hashing -----------------------------------------------------------
@@ -161,44 +187,68 @@ class TidyCache:
                 self._version = ""
         return self._version
 
-    def _load_units(self) -> dict[str, list]:
-        """Map each file of the compilation database to its entries."""
-        if self._units is None:
-            self._units = {}
-            if self.compile_db:
-                db = os.path.join(self.compile_db, "compile_commands.json")
-                self._db_hash = self._file_hash(db)
+    def _load_units(self, folder: str) -> tuple[dict[str, list], str, bool]:
+        """Map each file of a compilation database to its entries."""
+        if folder not in self._databases:
+            units: dict[str, list] = {}
+            db = os.path.join(folder, "compile_commands.json")
+            try:
+                with open(db, encoding="utf-8") as f:
+                    entries = json.load(f)
+            except (OSError, ValueError):
+                entries = []
+            unlisted = False
+            for entry in entries if isinstance(entries, list) else []:
                 try:
-                    with open(db, encoding="utf-8") as f:
-                        entries = json.load(f)
-                except (OSError, ValueError):
-                    entries = []
-                for entry in entries if isinstance(entries, list) else []:
-                    try:
-                        path = os.path.join(entry["directory"], entry["file"])
-                    except (KeyError, TypeError):
-                        continue
-                    key = os.path.normcase(os.path.abspath(path))
-                    self._units.setdefault(key, []).append(entry)
-        return self._units
+                    path = os.path.join(entry["directory"], entry["file"])
+                except (KeyError, TypeError):
+                    continue
+                key = os.path.normcase(os.path.abspath(path))
+                units.setdefault(key, []).append(entry)
+                unlisted = unlisted or _reads_unlisted(_args(entry))
+            self._databases[folder] = (units, self._file_hash(db), unlisted)
+        return self._databases[folder]
+
+    def _database(self, path: str) -> str | None:
+        """Return the folder of the compilation database clang-tidy uses."""
+        if self.compile_db:
+            # Like clang-tidy -p, look in the folder and then the ones above.
+            return _find_up(self.compile_db, "compile_commands.json")
+        # Without -p, clang-tidy takes the nearest compile_commands.json or
+        # compile_flags.txt above the file.
+        folder = os.path.dirname(path)
+        while True:
+            if os.path.isfile(os.path.join(folder, "compile_commands.json")):
+                return folder
+            if os.path.isfile(os.path.join(folder, "compile_flags.txt")):
+                return None
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                return None
+            folder = parent
 
     def key(self, command: list[str], source: str) -> str | None:
         """Hash what clang-tidy reads besides the headers, or None to skip."""
         path = os.path.abspath(source)
-        units = self._load_units().get(os.path.normcase(path))
+        database = self._database(path)
+        all_units, db_hash, db_unlisted = (
+            self._load_units(database) if database else ({}, "", False)
+        )
+        units = all_units.get(os.path.normcase(path))
         # A file without its own entry borrows another one's command, so any
         # change to the database can change its result.
-        unit_text = (
-            json.dumps(units, sort_keys=True) if units is not None else self._db_hash
-        )
+        unit_text = json.dumps(units, sort_keys=True) if units is not None else db_hash
         flags = " ".join([unit_text, *command]).lower()
         if "driver-mode=cl" in flags or "clang-cl" in flags or "cl.exe" in flags:
             return None
-        arguments = [str(arg).lower() for unit in units or [] for arg in _args(unit)]
-        arguments += [_compiler_arg(arg).lower() for arg in command]
-        if any(
-            arg.startswith("@") or arg.startswith(UNLISTED_INPUTS) for arg in arguments
-        ):
+        if units is None and db_unlisted:
+            return None
+        arguments = [arg for unit in units or [] for arg in _args(unit)]
+        arguments += [_compiler_arg(arg) for arg in command]
+        flags_file = _find_up(os.path.dirname(path), "compile_flags.txt")
+        if database is None and flags_file is not None:
+            arguments += _flags_file_args(flags_file)
+        if _reads_unlisted(arguments):
             return None
         version = self._tool_version()
         if not version:
@@ -225,7 +275,14 @@ class TidyCache:
             if parent == folder:
                 break
             folder = parent
-        return h.hexdigest()[:40]
+        key = h.hexdigest()[:40]
+        # clang-tidy runs in the entry's folder, so -H paths start there.
+        folders = {unit.get("directory") for unit in units or []}
+        if units:
+            self._folders[key] = str(folders.pop()) if len(folders) == 1 else None
+        else:
+            self._folders[key] = None if database else os.getcwd()
+        return key
 
     def _headers_hash(self, headers: list[str]) -> str:
         h = hashlib.sha256()
@@ -265,11 +322,25 @@ class TidyCache:
         started = time.time()
         source_hash = self._file_hash(os.path.abspath(source))
         returncode, output = runner([command[0], LIST_HEADERS, *command[1:]])
-        headers, output = split_header_list(output)
-        headers = sorted({os.path.normpath(header) for header in headers})
-        if self._storable(returncode, output, source, source_hash, headers, started):
-            self._store(key, headers, returncode, output)
+        listed, output = split_header_list(output)
+        headers = self._resolve(key, listed)
+        if headers is not None and self._storable(
+            returncode, output, source, source_hash, headers, started
+        ):
+            self._store(key, headers + _header_configs(headers), returncode, output)
         return returncode, output
+
+    def _resolve(self, key: str, headers: list[str]) -> list[str] | None:
+        """Make -H paths absolute, or return None if their folder is unknown."""
+        folder = self._folders.get(key)
+        resolved = set()
+        for header in headers:
+            if not os.path.isabs(header):
+                if folder is None:
+                    return None
+                header = os.path.join(folder, header)
+            resolved.add(os.path.normpath(header))
+        return sorted(resolved)
 
     def _storable(self, returncode, output, source, source_hash, headers, started):
         if returncode not in (0, 1) or any(s in output for s in UNCACHEABLE_OUTPUT):
@@ -318,6 +389,37 @@ def _args(unit: dict) -> list[str]:
     if isinstance(unit.get("arguments"), list):
         return [str(arg) for arg in unit["arguments"]]
     return str(unit.get("command", "")).split()
+
+
+def _reads_unlisted(arguments: list[str]) -> bool:
+    """Return whether compiler arguments read files that -H does not list."""
+    return any(
+        arg.startswith("@") or arg.lower().startswith(UNLISTED_INPUTS)
+        for arg in map(str, arguments)
+    )
+
+
+def _flags_file_args(path: str) -> list[str]:
+    """Return the arguments of a compile_flags.txt folder, one per line."""
+    try:
+        with open(os.path.join(path, "compile_flags.txt"), encoding="utf-8") as f:
+            return [line.strip() for line in f if line.strip()]
+    except (OSError, ValueError):
+        return []
+
+
+def _header_configs(headers: list[str]) -> list[str]:
+    """Return the .clang-tidy paths, existing or not, above every header."""
+    folders = set()
+    for header in headers:
+        folder = os.path.dirname(header)
+        while folder not in folders:
+            folders.add(folder)
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
+    return sorted(os.path.join(folder, ".clang-tidy") for folder in folders)
 
 
 def _compiler_arg(arg: str) -> str:

@@ -3,7 +3,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -371,3 +371,123 @@ def test_hook_cache_with_missing_executable(project, version, monkeypatch):
         patch("cpp_linter_hooks.clang_tidy._run_process", side_effect=OSError("nope")),
     ):
         assert run_clang_tidy(["a.cpp"]) == (1, "nope")
+
+
+# --- found in the independent review ---
+
+
+def write_db(folder, entries):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "compile_commands.json").write_text(json.dumps(entries))
+
+
+def test_database_from_p_option_is_hashed(project, hook_cache):
+    entry = {"directory": str(project), "file": "a.cpp", "command": "c++ -c a.cpp"}
+    write_db(project / "build", [entry])
+    run_clang_tidy(["-p", "build", "a.cpp"])
+    entry["command"] = "c++ -DX -c a.cpp"
+    write_db(project / "build", [entry])
+    run_clang_tidy(["-p", "build", "a.cpp"])
+    run_clang_tidy(["-p", "build", "a.cpp"])
+    run_clang_tidy(["-p=build", "a.cpp"])
+    assert len(hook_cache.commands) == 3
+
+
+def test_p_option_looks_in_folders_above(project, version):
+    entry = {"directory": str(project), "file": "a.cpp", "command": "c++ -c a.cpp"}
+    write_db(project / "build", [entry])
+    (project / "build" / "sub").mkdir()
+    cache = make_cache(project, str(project / "build" / "sub"))
+    assert cache._database(str(project / "a.cpp")) == str(project / "build")
+
+
+def test_database_found_above_the_file_is_read(project, version):
+    # clang-tidy finds ./compile_commands.json by itself, without -p.
+    unit = {"directory": str(project), "file": "a.cpp", "command": "c++ -include x.h"}
+    write_db(project, [unit])
+    assert make_cache(project).key(["clang-tidy", "a.cpp"], "a.cpp") is None
+
+
+def test_compile_flags_file_is_read(project, version):
+    (project / "compile_flags.txt").write_text("-include\nx.h\n")
+    assert make_cache(project).key(["clang-tidy", "a.cpp"], "a.cpp") is None
+    (project / "compile_flags.txt").write_text("-DX\n\n")
+    assert make_cache(project).key(["clang-tidy", "a.cpp"], "a.cpp") is not None
+
+
+def test_borrowed_entry_with_a_forced_include_skips_the_cache(project, version):
+    other = {"directory": str(project), "file": "b.cpp", "command": "c++ -include x.h"}
+    write_db(project / "build", [other])
+    cache = make_cache(project, str(project / "build"))
+    assert cache.key(["clang-tidy", "a.cpp"], "a.cpp") is None
+
+
+def test_header_folder_config_is_hashed(project, version):
+    (project / "inc").mkdir()
+    (project / "inc" / "h.h").write_text("int g;\n")
+    commands = []
+
+    def runner(command):
+        commands.append(command)
+        return 1, f". {project / 'inc' / 'h.h'}\nw\n"
+
+    make_cache(project).run(["clang-tidy", "a.cpp"], "a.cpp", runner)
+    make_cache(project).run(["clang-tidy", "a.cpp"], "a.cpp", runner)
+    (project / "inc" / ".clang-tidy").write_text("CheckOptions: {}\n")
+    make_cache(project).run(["clang-tidy", "a.cpp"], "a.cpp", runner)
+    assert len(commands) == 2
+
+
+def test_relative_headers_start_in_the_entry_folder(project, version):
+    build = project / "build"
+    (project / "inc").mkdir()
+    (project / "inc" / "h.h").write_text("int g;\n")
+    unit = {"directory": str(build), "file": "../a.cpp", "command": "c++ -I../inc"}
+    write_db(build, [unit])
+    commands = []
+
+    def runner(command):
+        commands.append(command)
+        return 0, ". ../inc/h.h\n"
+
+    make_cache(project, str(build)).run(["clang-tidy", "a.cpp"], "a.cpp", runner)
+    make_cache(project, str(build)).run(["clang-tidy", "a.cpp"], "a.cpp", runner)
+    (project / "inc" / "h.h").write_text("int changed;\n")
+    make_cache(project, str(build)).run(["clang-tidy", "a.cpp"], "a.cpp", runner)
+    assert len(commands) == 2
+
+
+def test_relative_headers_of_a_borrowed_entry_are_not_stored(project, version):
+    build = project / "build"
+    other = {"directory": str(build), "file": "../b.cpp", "command": "c++ -I../inc"}
+    write_db(build, [other])
+    commands = []
+
+    def runner(command):
+        commands.append(command)
+        return 0, ". ../inc/h.h\n"
+
+    for _ in range(2):
+        make_cache(project, str(build)).run(["clang-tidy", "a.cpp"], "a.cpp", runner)
+    assert len(commands) == 2
+
+
+def test_failed_write_leaves_no_temporary_file(project, monkeypatch):
+    monkeypatch.setattr(tidy_cache.os, "replace", Mock(side_effect=PermissionError))
+    with pytest.raises(PermissionError):
+        tidy_cache._write(project / "x.json", "{}")
+    assert not list(project.glob("x.json.*"))
+
+
+def test_hook_reports_a_header_diagnostic_once(project, hook_cache):
+    (project / "b.cpp").write_text("int b;\n")
+    hook_cache.output = "a.h:1:1: warning: w [check]\n    1 | int f();\n      | ^\n"
+    for _ in range(2):
+        retval, output = run_clang_tidy(["a.cpp", "b.cpp"])
+        assert retval == 1
+        assert output.count("warning: w") == 1
+
+
+def test_unreadable_compile_flags_file(project):
+    (project / "compile_flags.txt").write_bytes(b"\xff\xfe-include\n")
+    assert tidy_cache._flags_file_args(str(project)) == []

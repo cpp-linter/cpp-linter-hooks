@@ -92,6 +92,11 @@ NOISE_LINE_PATTERNS = (
     re.compile(r"^\[\d+/\d+\] Processing file .*\.$"),
 )
 
+# The first line of a diagnostic, and the lines that belong to it: its notes,
+# the code it points at and the fix-it hints.
+DIAGNOSTIC_LINE = re.compile(r"^.+:\d+:\d+: (?:warning|error): ")
+CONTINUATION_LINE = re.compile(r"^(?:\s|.+:\d+:\d+: note: )")
+
 # Options whose value is a comma-separated list of check globs.
 CHECK_GLOB_OPTIONS = (
     "--checks=",
@@ -265,6 +270,16 @@ def _has_option(args: list[str], *names: str) -> bool:
     return any(
         arg == name or arg.startswith(f"{name}=") for arg in args for name in names
     )
+
+
+def _option_value(args: list[str], name: str) -> str | None:
+    """Return the value of an option given as "name value" or "name=value"."""
+    for i, arg in enumerate(args):
+        if arg == name and i + 1 < len(args):
+            return args[i + 1]
+        if arg.startswith(f"{name}="):
+            return arg.partition("=")[2]
+    return None
 
 
 def _gives_compile_flags(args: list[str]) -> bool:
@@ -639,9 +654,40 @@ def _split_source_files(args: list[str]) -> tuple[list[str], list[str]]:
     return args[:split_idx], args[split_idx:]
 
 
+def _diagnostic_blocks(output: str) -> list[tuple[bool, str]]:
+    """Split output into diagnostics, with their notes and code, and other lines.
+
+    Returns (is_diagnostic, text) pairs in order.
+    """
+    blocks: list[tuple[bool, list[str]]] = []
+    for line in output.rstrip("\n").split("\n"):
+        if DIAGNOSTIC_LINE.match(line):
+            blocks.append((True, [line]))
+        elif blocks and blocks[-1][0] and CONTINUATION_LINE.match(line):
+            blocks[-1][1].append(line)
+        else:
+            blocks.append((False, [line]))
+    return [(is_diagnostic, "\n".join(lines)) for is_diagnostic, lines in blocks]
+
+
 def _combine_outputs(results: list[tuple[int, str]]) -> str:
-    """Join non-empty clang-tidy outputs from multiple executions."""
-    return "\n".join(output.rstrip("\n") for _, output in results if output)
+    """Join non-empty clang-tidy outputs from multiple executions.
+
+    A header's diagnostic that several files' runs report is kept once, as one
+    clang-tidy run over all the files does.
+    """
+    seen: set[str] = set()
+    parts: list[str] = []
+    for _, output in results:
+        if not output:
+            continue
+        for is_diagnostic, text in _diagnostic_blocks(output):
+            if is_diagnostic:
+                if text in seen:
+                    continue
+                seen.add(text)
+            parts.append(text)
+    return "\n".join(parts)
 
 
 def _combine_results(results: list[tuple[int, str]]) -> tuple[int, str]:
@@ -809,7 +855,8 @@ def run_clang_tidy(args=None) -> tuple[int, str]:
     if not hook_args.no_cache and not unsafe_parallel:
         root = cache_dir()
         if root is not None:
-            cache = TidyCache(root, executable, compile_db_path)
+            database = compile_db_path or _option_value(clang_tidy_args, "-p")
+            cache = TidyCache(root, executable, database)
 
     if hook_args.jobs > 1 and len(source_files) > 1 and not unsafe_parallel:
         retval, output = _exec_parallel_clang_tidy(
