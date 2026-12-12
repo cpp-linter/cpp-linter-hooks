@@ -24,6 +24,7 @@ earlier in the include path, or one a ``__has_include`` looks for) is not
 noticed until the file or a header it opened changes; ``--no-cache`` helps.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -36,6 +37,8 @@ from pathlib import Path
 # Bump this to drop every entry written by an older version of the hooks.
 FORMAT = 1
 LIST_HEADERS = "--extra-arg=-H"
+FLAGS_FILE = "compile_flags.txt"
+COMPILE_DB = "compile_commands.json"
 # Files next to the checked file, or in a folder above it, that clang-tidy reads.
 # A header's own .clang-tidy counts too: some checks, like
 # readability-identifier-naming, read the options of the header's folder.
@@ -43,8 +46,8 @@ CONFIG_FILES = (
     ".clang-tidy",
     ".clang-format",
     "_clang-format",
-    "compile_flags.txt",
-    "compile_commands.json",
+    FLAGS_FILE,
+    COMPILE_DB,
 )
 ENV_VARIABLES = (
     "SDKROOT",
@@ -191,7 +194,7 @@ class TidyCache:
         """Map each file of a compilation database to its entries."""
         if folder not in self._databases:
             units: dict[str, list] = {}
-            db = os.path.join(folder, "compile_commands.json")
+            db = os.path.join(folder, COMPILE_DB)
             try:
                 with open(db, encoding="utf-8") as f:
                     entries = json.load(f)
@@ -213,14 +216,14 @@ class TidyCache:
         """Return the folder of the compilation database clang-tidy uses."""
         if self.compile_db:
             # Like clang-tidy -p, look in the folder and then the ones above.
-            return _find_up(self.compile_db, "compile_commands.json")
+            return _find_up(self.compile_db, COMPILE_DB)
         # Without -p, clang-tidy takes the nearest compile_commands.json or
         # compile_flags.txt above the file.
         folder = os.path.dirname(path)
         while True:
-            if os.path.isfile(os.path.join(folder, "compile_commands.json")):
+            if os.path.isfile(os.path.join(folder, COMPILE_DB)):
                 return folder
-            if os.path.isfile(os.path.join(folder, "compile_flags.txt")):
+            if os.path.isfile(os.path.join(folder, FLAGS_FILE)):
                 return None
             parent = os.path.dirname(folder)
             if parent == folder:
@@ -245,7 +248,7 @@ class TidyCache:
             return None
         arguments = [arg for unit in units or [] for arg in _args(unit)]
         arguments += [_compiler_arg(arg) for arg in command]
-        flags_file = _find_up(os.path.dirname(path), "compile_flags.txt")
+        flags_file = _find_up(os.path.dirname(path), FLAGS_FILE)
         if database is None and flags_file is not None:
             arguments += _flags_file_args(flags_file)
         if _reads_unlisted(arguments):
@@ -302,10 +305,10 @@ class TidyCache:
             returncode, output = int(result["returncode"]), str(result["output"])
         except (OSError, ValueError, KeyError, TypeError):
             return None
-        try:
+        # The slot's time says when it was last used; a failed touch only
+        # means it may be pruned a little early.
+        with contextlib.suppress(OSError):
             os.utime(slot)
-        except OSError:
-            pass
         return returncode, output
 
     def run(self, command: list[str], source: str, runner: Runner) -> tuple[int, str]:
@@ -357,31 +360,28 @@ class TidyCache:
 
     def _store(self, key: str, headers: list[str], returncode: int, output: str):
         slot = self.root / key
-        try:
+        # A result that cannot be saved is simply checked again next time.
+        with contextlib.suppress(OSError):
             slot.mkdir(parents=True, exist_ok=True)
             result = {"returncode": returncode, "output": output}
             _write(slot / f"{self._headers_hash(headers)}.json", json.dumps(result))
             _write(slot / "headers.json", json.dumps(headers))
-        except OSError:
-            pass
 
     def _prune(self) -> None:
         """Once a day, remove results that were not used for a month."""
         stamp = self.root / "last-prune"
         now = time.time()
-        try:
+        # No stamp yet means the cache was never pruned.
+        with contextlib.suppress(OSError):
             if now - stamp.stat().st_mtime < PRUNE_EVERY:
                 return
-        except OSError:
-            pass
-        try:
+        # Pruning is housekeeping: a folder that cannot be read is left alone.
+        with contextlib.suppress(OSError):
             self.root.mkdir(parents=True, exist_ok=True)
             stamp.touch()
             for slot in self.root.iterdir():
                 if slot.is_dir() and now - slot.stat().st_mtime > MAX_AGE:
                     shutil.rmtree(slot, ignore_errors=True)
-        except OSError:
-            pass
 
 
 def _args(unit: dict) -> list[str]:
@@ -402,7 +402,7 @@ def _reads_unlisted(arguments: list[str]) -> bool:
 def _flags_file_args(path: str) -> list[str]:
     """Return the arguments of a compile_flags.txt folder, one per line."""
     try:
-        with open(os.path.join(path, "compile_flags.txt"), encoding="utf-8") as f:
+        with open(os.path.join(path, FLAGS_FILE), encoding="utf-8") as f:
             return [line.strip() for line in f if line.strip()]
     except (OSError, ValueError):
         return []

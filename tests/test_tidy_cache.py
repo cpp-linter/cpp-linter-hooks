@@ -290,7 +290,8 @@ def test_old_entries_are_pruned_once_a_day(project, version):
     long_ago = time.time() - tidy_cache.MAX_AGE - 10
     os.utime(old, (long_ago, long_ago))
     make_cache(project)
-    assert not old.exists() and recent.exists()
+    assert not old.exists()
+    assert recent.exists()
 
     # The stamp is fresh, so a second cache does not look again.
     os.utime(recent, (long_ago, long_ago))
