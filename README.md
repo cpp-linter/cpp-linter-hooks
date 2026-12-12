@@ -385,7 +385,7 @@ mirror of the clang-format wheel.
 | Custom configuration files       | `.clang-format`, `.clang-tidy`            | `.clang-format`                        |
 | Specify tool version             | `--version`                               | via `rev` tag (e.g. `rev: v21.1.8`)    |
 | `rev` tag meaning                | Project version, not the tool version     | Equals the clang-format version directly |
-| Default file types               | C, C++                                    | C, C++, C#, CUDA, Java, JavaScript, JSON, Objective-C, proto, textproto, Metal |
+| Default file types               | C, C++, CUDA (clang-tidy: C, C++)       | C, C++, C#, CUDA, Java, JavaScript, JSON, Objective-C, proto, textproto, Metal |
 | Supports passing format style string | via `--style`                         | via `--style`                          |
 | Verbose output                   | via `--verbose`                           | via `--verbose`                        |
 | Dry-run mode                     | via `--dry-run`                           | via `--dry-run --Werror`               |
