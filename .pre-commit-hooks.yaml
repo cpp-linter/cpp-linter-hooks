@@ -3,7 +3,7 @@
   description: Automatically install any specific version of clang-format and format C/C++ code
   entry: clang-format-hook
   language: python
-  types_or: [c++, c, cuda, objective-c]
+  types_or: [c++, c, cuda]
   require_serial: false
 
 - id: clang-tidy
