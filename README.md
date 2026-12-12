@@ -249,8 +249,8 @@ file, the headers it includes, the configuration and the arguments stay the same
 hook again, for example after a failed commit, checks only what changed: on
 [fmt](https://github.com/fmtlib/fmt), 4 changed files took 38 s the first time and 0.4 s the
 second. Runs with `--fix` or `--export-fixes` are not cached. Like ccache, the cache does not notice
-a new header that comes earlier in the include path than the one a file used; run the hook once
-with `--no-cache` after adding one. Add `--no-cache` to `args` to check every file each time.
+a new header that comes earlier in the include path than the one a file used; delete
+`.git/cpp-linter-hooks/` after adding one. Add `--no-cache` to `args` to check every file each time.
 
 ### Compilation database
 
