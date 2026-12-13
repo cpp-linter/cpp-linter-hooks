@@ -39,7 +39,9 @@ it skips clang-tidy on your machine and fails in CI (see
 [Compilation database](https://github.com/cpp-linter/cpp-linter-hooks#compilation-database)).
 
 This uses the newest clang-format and clang-tidy. To choose a version, add `--version` (see
-[Clang tool version](https://github.com/cpp-linter/cpp-linter-hooks#clang-tool-version)).
+[Clang tool version](https://github.com/cpp-linter/cpp-linter-hooks#clang-tool-version)). On
+pre-commit.ci, or to let Renovate update the version, pin it with `additional_dependencies`
+instead (see [Without network access](https://github.com/cpp-linter/cpp-linter-hooks#without-network-access)).
 
 ## Usage
 
@@ -77,13 +79,21 @@ clang-format without `--version` is installed together with the hook and runs of
 without `--version`, and any `--version` that is not installed yet, is installed the first time
 the hook runs, which needs network access. On [pre-commit.ci](https://pre-commit.ci/), which runs
 hooks without network access, pin the version with pre-commit's own `additional_dependencies`
-instead of `--version`. pre-commit installs it together with the hook, through the package index it uses for
-the hook itself:
+instead of `--version` (one or the other, not both). pre-commit installs it together with the
+hook, through the package index it uses for the hook itself:
 
 ```yaml
+      - id: clang-format
+        args: [--style=file]
+        additional_dependencies: [clang-format==21.1.8]
       - id: clang-tidy
         additional_dependencies: [clang-tidy==21.1.6]
 ```
+
+The version stays in your own configuration, so a new `rev` never changes it. Dependabot updates
+only `rev`. [Renovate](https://docs.renovatebot.com/modules/manager/pre-commit/) also updates
+`additional_dependencies` once you enable its `pre-commit` manager and add `language: python` to
+each hook.
 
 ### clang-format
 
