@@ -15,7 +15,8 @@ def hook_environment(monkeypatch):
     The tests run in CI, inside this repository's git checkout, so by default:
     - the CI and pre-commit range variables are removed,
     - every line counts as changed, so no --line-filter is added,
-    - a compilation database is always found next to the source files.
+    - a compilation database is always found next to the source files,
+    - clang-tidy results are not cached.
 
     Tests of these checks use the fixtures below or set the variables.
     """
@@ -23,6 +24,7 @@ def hook_environment(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(clang_tidy, "changed_lines", lambda files: None)
     monkeypatch.setattr(clang_tidy, "_has_compilation_database", lambda files: True)
+    monkeypatch.setattr(clang_tidy, "cache_dir", lambda: None)
 
 
 @pytest.fixture

@@ -1679,3 +1679,15 @@ def test_source_files_go_before_compiler_arguments_in_every_command(
         assert command[-4][:14] == "--line-filter="
         assert command[-3] in ("a.cpp", "b.cpp")
         assert command[-2:] == ["--", "-std=c++17"]
+
+
+def test_combine_outputs_keeps_a_repeated_diagnostic_once():
+    header = "h.h:1:1: warning: x [c]\n    1 | int x;\n      | ^\nh.h:2:1: note: here"
+    results = [
+        (1, f"{header}\n1 warning generated.\na.cpp:1:1: warning: y [c]"),
+        (1, f"{header}\n1 warning generated.\nb.cpp:1:1: warning: y [c]"),
+    ]
+    assert _combine_outputs(results) == (
+        f"{header}\n1 warning generated.\na.cpp:1:1: warning: y [c]\n"
+        "1 warning generated.\nb.cpp:1:1: warning: y [c]"
+    )
