@@ -492,3 +492,25 @@ def test_hook_reports_a_header_diagnostic_once(project, hook_cache):
 def test_unreadable_compile_flags_file(project):
     (project / "compile_flags.txt").write_bytes(b"\xff\xfe-include\n")
     assert tidy_cache._flags_file_args(str(project)) == []
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        "ExtraArgs: ['-include', 'forced.h']\n",
+        "ExtraArgsBefore: [-imacros, m.h]\n",
+    ],
+)
+def test_forced_include_in_config_skips_the_cache(project, version, config):
+    (project / ".clang-tidy").write_text(config)
+    assert make_cache(project).key(["clang-tidy", "a.cpp"], "a.cpp") is None
+
+
+def test_forced_include_in_config_option_skips_the_cache(project, version):
+    command = ["clang-tidy", "--config={ExtraArgs: [-include, f.h]}", "a.cpp"]
+    assert make_cache(project).key(command, "a.cpp") is None
+
+
+def test_include_cleaner_check_keeps_the_cache(project, version):
+    (project / ".clang-tidy").write_text("Checks: '-*,misc-include-cleaner'\n")
+    assert make_cache(project).key(["clang-tidy", "a.cpp"], "a.cpp") is not None

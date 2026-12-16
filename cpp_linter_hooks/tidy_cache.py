@@ -15,7 +15,8 @@ A result is reused only if both still match. The cache lives in the git
 directory (``.git/cpp-linter-hooks/clang-tidy``), so it is never committed.
 
 Not cached: runs that change files (``-fix``, ``--export-fixes``), files
-compiled with a forced include (``-include``, ``-imacros``) or a response file
+compiled with a forced include (``-include``, ``-imacros``, also in a
+``.clang-tidy`` ExtraArgs) or a response file
 (``-H`` does not list everything they read), the MSVC driver (no ``-H``), and
 results with compiler errors, which can come from a missing generated header.
 
@@ -28,6 +29,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -58,6 +60,9 @@ ENV_VARIABLES = (
 )
 # Compiler arguments that read files -H does not list.
 UNLISTED_INPUTS = ("-include", "-imacros", "--include")
+# The same arguments in a .clang-tidy ExtraArgs list or a --config option,
+# where they stand after a quote, a bracket, a comma or a space.
+UNLISTED_IN_CONFIG = re.compile(r"""(?:^|[\s'"\[,])(?:-include|-imacros|--include)""")
 EXTRA_ARG_OPTIONS = tuple(
     f"{dashes}extra-arg{before}="
     for dashes in ("--", "-")
@@ -251,7 +256,7 @@ class TidyCache:
         flags_file = _find_up(os.path.dirname(path), FLAGS_FILE)
         if database is None and flags_file is not None:
             arguments += _flags_file_args(flags_file)
-        if _reads_unlisted(arguments):
+        if _reads_unlisted(arguments) or self._config_reads_unlisted(path, command):
             return None
         version = self._tool_version()
         if not version:
@@ -286,6 +291,30 @@ class TidyCache:
         else:
             self._folders[key] = None if database else os.getcwd()
         return key
+
+    def _config_reads_unlisted(self, path: str, command: list[str]) -> bool:
+        """Return whether ExtraArgs of the file's configuration read unlisted files."""
+        texts = [
+            arg.partition("=")[2]
+            for arg in command
+            if arg.startswith(("--config=", "-config="))
+        ]
+        configs = [
+            arg.partition("=")[2]
+            for arg in command
+            if arg.startswith(("--config-file=", "-config-file="))
+        ]
+        folder = os.path.dirname(path)
+        while True:
+            configs.append(os.path.join(folder, ".clang-tidy"))
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
+        for config in configs:
+            with contextlib.suppress(OSError, ValueError):
+                texts.append(Path(config).read_text(encoding="utf-8"))
+        return any(UNLISTED_IN_CONFIG.search(text) for text in texts)
 
     def _headers_hash(self, headers: list[str]) -> str:
         h = hashlib.sha256()
