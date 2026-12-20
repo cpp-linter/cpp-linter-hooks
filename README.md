@@ -11,6 +11,7 @@ version you pin, on every developer's machine. They also run with
 
 [Website](https://cpp-linter.github.io/) ·
 [Get started](https://cpp-linter.github.io/getting-started/#before-every-commit) ·
+[AI coding agents](https://cpp-linter.github.io/ai-coding-agents/#on-every-commit) ·
 [Discussions](https://github.com/orgs/cpp-linter/discussions)
 
 ## Quick start
@@ -38,7 +39,9 @@ it skips clang-tidy on your machine and fails in CI (see
 [Compilation database](https://github.com/cpp-linter/cpp-linter-hooks#compilation-database)).
 
 This uses the newest clang-format and clang-tidy. To choose a version, add `--version` (see
-[Clang tool version](https://github.com/cpp-linter/cpp-linter-hooks#clang-tool-version)).
+[Clang tool version](https://github.com/cpp-linter/cpp-linter-hooks#clang-tool-version)). On
+pre-commit.ci, or to let Renovate update the version, pin it with `additional_dependencies`
+instead (see [Without network access](https://github.com/cpp-linter/cpp-linter-hooks#without-network-access)).
 
 ## Usage
 
@@ -76,13 +79,21 @@ clang-format without `--version` is installed together with the hook and runs of
 without `--version`, and any `--version` that is not installed yet, is installed the first time
 the hook runs, which needs network access. On [pre-commit.ci](https://pre-commit.ci/), which runs
 hooks without network access, pin the version with pre-commit's own `additional_dependencies`
-instead of `--version`. pre-commit installs it together with the hook, through the package index it uses for
-the hook itself:
+instead of `--version` (one or the other, not both). pre-commit installs it together with the
+hook, through the package index it uses for the hook itself:
 
 ```yaml
+      - id: clang-format
+        args: [--style=file]
+        additional_dependencies: [clang-format==21.1.8]
       - id: clang-tidy
         additional_dependencies: [clang-tidy==21.1.6]
 ```
+
+The version stays in your own configuration, so a new `rev` never changes it. Dependabot updates
+only `rev`. [Renovate](https://docs.renovatebot.com/modules/manager/pre-commit/) also updates
+`additional_dependencies` once you enable its `pre-commit` manager and add `language: python` to
+each hook.
 
 ### clang-format
 
@@ -384,7 +395,7 @@ mirror of the clang-format wheel.
 | Custom configuration files       | `.clang-format`, `.clang-tidy`            | `.clang-format`                        |
 | Specify tool version             | `--version`                               | via `rev` tag (e.g. `rev: v21.1.8`)    |
 | `rev` tag meaning                | Project version, not the tool version     | Equals the clang-format version directly |
-| Default file types               | C, C++                                    | C, C++, C#, CUDA, Java, JavaScript, JSON, Objective-C, proto, textproto, Metal |
+| Default file types               | C, C++, CUDA (clang-tidy: C, C++)       | C, C++, C#, CUDA, Java, JavaScript, JSON, Objective-C, proto, textproto, Metal |
 | Supports passing format style string | via `--style`                         | via `--style`                          |
 | Verbose output                   | via `--verbose`                           | via `--verbose`                        |
 | Dry-run mode                     | via `--dry-run`                           | via `--dry-run --Werror`               |
