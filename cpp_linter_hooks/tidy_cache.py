@@ -60,10 +60,10 @@ ENV_VARIABLES = (
     "OBJC_INCLUDE_PATH",
 )
 # Compiler arguments that read files -H does not list.
-UNLISTED_INPUTS = ("-include", "-imacros", "--include")
+UNLISTED_INPUTS = ("-include", "-imacros", "--include", "-ivfsoverlay", "--vfsoverlay")
 # The same arguments in a .clang-tidy ExtraArgs list or a --config option,
 # where they stand after a quote, a bracket, a comma or a space.
-UNLISTED_IN_CONFIG = re.compile(r"""(?:^|[\s'"\[,])(?:-include|-imacros|--include)""")
+UNLISTED_IN_CONFIG = re.compile(rf"""(?:^|[\s'"\[,])(?:{"|".join(UNLISTED_INPUTS)})""")
 EXTRA_ARG_OPTIONS = tuple(
     f"{dashes}extra-arg{before}="
     for dashes in ("--", "-")
@@ -112,18 +112,6 @@ def _write(path: Path, text: str) -> None:
         raise
 
 
-def _find_up(folder: str, name: str) -> str | None:
-    """Return the folder, or the nearest one above it, that has a file *name*."""
-    folder = os.path.abspath(folder)
-    while True:
-        if os.path.isfile(os.path.join(folder, name)):
-            return folder
-        parent = os.path.dirname(folder)
-        if parent == folder:
-            return None
-        folder = parent
-
-
 def header_path(line: str) -> str | None:
     """Return the header of a line of -H output, such as ``.. /usr/include/x.h``."""
     rest = line.lstrip(".")
@@ -168,6 +156,8 @@ class TidyCache:
         self._databases: dict[str, tuple[dict[str, list], str, bool]] = {}
         # Per key: the folder that relative -H paths start from, if known.
         self._folders: dict[str, str | None] = {}
+        # Header hashes are read once, so a header changed after this is not stored.
+        self._started = time.time()
         self._prune()
 
     # --- hashing -----------------------------------------------------------
@@ -218,28 +208,28 @@ class TidyCache:
             self._databases[folder] = (units, self._file_hash(db), unlisted)
         return self._databases[folder]
 
-    def _database(self, path: str) -> str | None:
-        """Return the folder of the compilation database clang-tidy uses."""
-        if self.compile_db:
-            # Like clang-tidy -p, look in the folder and then the ones above.
-            return _find_up(self.compile_db, COMPILE_DB)
-        # Without -p, clang-tidy takes the nearest compile_commands.json or
-        # compile_flags.txt above the file.
-        folder = os.path.dirname(path)
+    def _database(self, path: str) -> tuple[str | None, str | None]:
+        """Return the folders of the compilation database clang-tidy uses.
+
+        The first one has a compile_commands.json, the second one a
+        compile_flags.txt; at most one is set. clang-tidy takes the nearest
+        file, from the folder given with -p or else from the checked file up.
+        """
+        folder = os.path.abspath(self.compile_db or os.path.dirname(path))
         while True:
             if os.path.isfile(os.path.join(folder, COMPILE_DB)):
-                return folder
+                return folder, None
             if os.path.isfile(os.path.join(folder, FLAGS_FILE)):
-                return None
+                return None, folder
             parent = os.path.dirname(folder)
             if parent == folder:
-                return None
+                return None, None
             folder = parent
 
     def key(self, command: list[str], source: str) -> str | None:
         """Hash what clang-tidy reads besides the headers, or None to skip."""
         path = os.path.abspath(source)
-        database = self._database(path)
+        database, flags_folder = self._database(path)
         all_units, db_hash, db_unlisted = (
             self._load_units(database) if database else ({}, "", False)
         )
@@ -247,16 +237,15 @@ class TidyCache:
         # A file without its own entry borrows another one's command, so any
         # change to the database can change its result.
         unit_text = json.dumps(units, sort_keys=True) if units is not None else db_hash
-        flags = " ".join([unit_text, *command]).lower()
-        if "driver-mode=cl" in flags or "clang-cl" in flags or "cl.exe" in flags:
+        text = " ".join([unit_text, *command]).lower()
+        if "driver-mode=cl" in text or "clang-cl" in text or "cl.exe" in text:
             return None
         if units is None and db_unlisted:
             return None
         arguments = [arg for unit in units or [] for arg in _args(unit)]
         arguments += [_compiler_arg(arg) for arg in command]
-        flags_file = _find_up(os.path.dirname(path), FLAGS_FILE)
-        if database is None and flags_file is not None:
-            arguments += _flags_file_args(flags_file)
+        flags = _flags_file_args(flags_folder) if flags_folder else []
+        arguments += flags
         if _reads_unlisted(arguments) or self._config_reads_unlisted(path, command):
             return None
         version = self._tool_version()
@@ -270,6 +259,7 @@ class TidyCache:
             os.getcwd(),
             json.dumps([os.environ.get(name) for name in ENV_VARIABLES]),
             unit_text,
+            json.dumps(flags),
             self._file_hash(path),
         ):
             h.update(part.encode("utf-8", "surrogateescape") + b"\0")
@@ -289,7 +279,7 @@ class TidyCache:
         if units:
             self._folders[key] = str(folders.pop()) if len(folders) == 1 else None
         else:
-            self._folders[key] = None if database else os.getcwd()
+            self._folders[key] = None if database else flags_folder or os.getcwd()
         return key
 
     def _config_reads_unlisted(self, path: str, command: list[str]) -> bool:
@@ -343,13 +333,12 @@ class TidyCache:
         self.misses += 1
         if key is None:
             return runner(command)
-        started = time.time()
         source_hash = self._file_hash(os.path.abspath(source))
         returncode, output = runner([command[0], LIST_HEADERS, *command[1:]])
         listed, output = split_header_list(output)
         headers = self._resolve(key, listed)
         if headers is not None and self._storable(
-            returncode, output, source, source_hash, headers, started
+            returncode, output, source, source_hash, headers
         ):
             self._store(key, headers + _header_configs(headers), returncode, output)
         return returncode, output
@@ -366,7 +355,7 @@ class TidyCache:
             resolved.add(os.path.normpath(header))
         return sorted(resolved)
 
-    def _storable(self, returncode, output, source, source_hash, headers, started):
+    def _storable(self, returncode, output, source, source_hash, headers):
         if returncode not in (0, 1) or any(s in output for s in UNCACHEABLE_OUTPUT):
             return False
         # A file that changed while clang-tidy ran would get an old result.
@@ -375,7 +364,7 @@ class TidyCache:
             unchanged = hashlib.sha256(Path(source).read_bytes()).hexdigest()
             if unchanged != source_hash:
                 return False
-            return all(os.stat(h).st_mtime < started for h in headers)
+            return all(os.stat(h).st_mtime < self._started for h in headers)
         except OSError:
             return False
 
@@ -419,7 +408,7 @@ def _args(unit: dict) -> list[str]:
     """Return the arguments of a compilation database entry."""
     if isinstance(unit.get("arguments"), list):
         return [str(arg) for arg in unit["arguments"]]
-    return str(unit.get("command", "")).split()
+    return [arg.strip("\"'") for arg in str(unit.get("command", "")).split()]
 
 
 def _reads_unlisted(arguments: list[str]) -> bool:

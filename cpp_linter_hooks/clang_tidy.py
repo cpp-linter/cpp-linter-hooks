@@ -734,7 +734,7 @@ def _exec_serial_clang_tidy(
     after the source files. With a *cache*, each file gets its own command, so
     that its result can be reused.
     """
-    if cache is not None:
+    if cache is not None and source_files:
         return _combine_results(
             [
                 _exec_clang_tidy(

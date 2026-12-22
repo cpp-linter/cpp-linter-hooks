@@ -399,7 +399,7 @@ def test_p_option_looks_in_folders_above(project, version):
     write_db(project / "build", [entry])
     (project / "build" / "sub").mkdir()
     cache = make_cache(project, str(project / "build" / "sub"))
-    assert cache._database(str(project / "a.cpp")) == str(project / "build")
+    assert cache._database(str(project / "a.cpp")) == (str(project / "build"), None)
 
 
 def test_database_found_above_the_file_is_read(project, version):
@@ -532,3 +532,51 @@ def test_changed_config_file_changes_the_key(project, version, option):
 def test_include_cleaner_check_keeps_the_cache(project, version):
     (project / ".clang-tidy").write_text("Checks: '-*,misc-include-cleaner'\n")
     assert make_cache(project).key(["clang-tidy", "a.cpp"], "a.cpp") is not None
+
+
+def test_compile_flags_file_from_p_option_is_hashed(project, version):
+    (project / "build").mkdir()
+    flags = project / "build" / "compile_flags.txt"
+    flags.write_text("-Iinclude\n")
+    command = ["clang-tidy", "-p", "build", "a.cpp"]
+    before = make_cache(project, "build").key(command, "a.cpp")
+    flags.write_text("-Iinclude\n-DNEW\n")
+    assert before is not None
+    assert make_cache(project, "build").key(command, "a.cpp") != before
+    flags.write_text("-include\nforced.h\n")
+    assert make_cache(project, "build").key(command, "a.cpp") is None
+
+
+def test_quoted_forced_include_skips_the_cache(project, version):
+    entry = {
+        "directory": str(project),
+        "file": "a.cpp",
+        "command": 'c++ "-include" "f.h" -c a.cpp',
+    }
+    write_db(project, [entry])
+    assert make_cache(project).key(["clang-tidy", "a.cpp"], "a.cpp") is None
+
+
+def test_vfs_overlay_skips_the_cache(project, version):
+    command = ["clang-tidy", "--vfsoverlay=o.yaml", "a.cpp"]
+    assert make_cache(project).key(command, "a.cpp") is None
+
+
+def test_header_changed_between_two_files_is_not_stored(project, version):
+    """The header's hash is read once, so it can be older than the second file's run."""
+    (project / "b.cpp").write_text('#include "a.h"\n')
+    cache, tidy = make_cache(project), FakeTidy()
+    cache.run(["clang-tidy", "a.cpp"], "a.cpp", tidy)
+    (project / "a.h").write_text("int g();\n")
+    changed = time.time()
+    os.utime(project / "a.h", (changed, changed))
+    time.sleep(0.05)
+    cache.run(["clang-tidy", "b.cpp"], "b.cpp", tidy)
+    (project / "a.h").write_text("int f();\n")
+    make_cache(project).run(["clang-tidy", "b.cpp"], "b.cpp", tidy)
+    assert [c[-1] for c in tidy.commands] == ["a.cpp", "b.cpp", "b.cpp"]
+
+
+def test_hook_without_files_still_runs_clang_tidy(project, hook_cache):
+    run_clang_tidy(["--no-compile-commands", "--list-checks"])
+    assert len(hook_cache.commands) == 1
