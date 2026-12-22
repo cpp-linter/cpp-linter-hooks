@@ -264,6 +264,11 @@ class TidyCache:
         version = self._tool_version()
         if not version:
             return None
+        if database:
+            # unit_text has what clang-tidy reads there. The folder of a
+            # corrected copy is named after all entries, so it changes too often.
+            places = (self.compile_db, f"-p={self.compile_db}")
+            command = [arg for arg in command if arg not in places]
         h = hashlib.sha256()
         for part in (
             str(FORMAT),

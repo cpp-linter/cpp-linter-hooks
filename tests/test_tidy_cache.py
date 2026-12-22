@@ -382,6 +382,34 @@ def write_db(folder, entries):
     (folder / "compile_commands.json").write_text(json.dumps(entries))
 
 
+@pytest.mark.parametrize("option", [["-p", "{}"], ["-p={}"]])
+def test_database_folder_is_not_in_the_key(project, version, option):
+    """Only the file's own entry counts: a corrected copy moves with every change."""
+
+    def key(folder, *entries):
+        write_db(project / folder, entries)
+        args = [arg.format(folder) for arg in option]
+        cache = make_cache(project, compile_db=folder)
+        return cache.key(["clang-tidy", *args, "a.cpp"], "a.cpp")
+
+    entry = {"directory": str(project), "file": "a.cpp", "command": "c++ -c a.cpp"}
+    changed = {**entry, "command": "c++ -DX -c a.cpp"}
+    other = {**entry, "file": "b.cpp"}
+    assert key("copy1", entry) == key("copy2", entry, other)
+    assert key("copy1", entry) != key("copy3", changed)
+
+
+def test_corrected_database_is_the_one_hashed(project, hook_cache, monkeypatch):
+    monkeypatch.setattr(clang_tidy, "adapt_database", lambda *_: "copy")
+    entry = {"directory": str(project), "file": "a.cpp", "command": "c++ -c a.cpp"}
+    write_db(project / "build", [entry])
+    write_db(project / "copy", [entry])
+    run_clang_tidy(["--compile-commands=build", "a.cpp"])
+    write_db(project / "copy", [{**entry, "command": "c++ -DX -c a.cpp"}])
+    run_clang_tidy(["--compile-commands=build", "a.cpp"])
+    assert len(hook_cache.commands) == 2
+
+
 def test_database_from_p_option_is_hashed(project, hook_cache):
     entry = {"directory": str(project), "file": "a.cpp", "command": "c++ -c a.cpp"}
     write_db(project / "build", [entry])
