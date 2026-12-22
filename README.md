@@ -21,7 +21,7 @@ Add this configuration to your `.pre-commit-config.yaml` file:
 ```yaml
 repos:
   - repo: https://github.com/cpp-linter/cpp-linter-hooks
-    rev: v1.10.0
+    rev: v1.11.0
     hooks:
       - id: clang-format
         args: [--style=file]
@@ -39,7 +39,9 @@ it skips clang-tidy on your machine and fails in CI (see
 [Compilation database](https://github.com/cpp-linter/cpp-linter-hooks#compilation-database)).
 
 This uses the newest clang-format and clang-tidy. To choose a version, add `--version` (see
-[Clang tool version](https://github.com/cpp-linter/cpp-linter-hooks#clang-tool-version)).
+[Clang tool version](https://github.com/cpp-linter/cpp-linter-hooks#clang-tool-version)). On
+pre-commit.ci, or to let Renovate update the version, pin it with `additional_dependencies`
+instead (see [Without network access](https://github.com/cpp-linter/cpp-linter-hooks#without-network-access)).
 
 ## Usage
 
@@ -77,13 +79,21 @@ clang-format without `--version` is installed together with the hook and runs of
 without `--version`, and any `--version` that is not installed yet, is installed the first time
 the hook runs, which needs network access. On [pre-commit.ci](https://pre-commit.ci/), which runs
 hooks without network access, pin the version with pre-commit's own `additional_dependencies`
-instead of `--version`. pre-commit installs it together with the hook, through the package index it uses for
-the hook itself:
+instead of `--version` (one or the other, not both). pre-commit installs it together with the
+hook, through the package index it uses for the hook itself:
 
 ```yaml
+      - id: clang-format
+        args: [--style=file]
+        additional_dependencies: [clang-format==21.1.8]
       - id: clang-tidy
         additional_dependencies: [clang-tidy==21.1.6]
 ```
+
+The version stays in your own configuration, so a new `rev` never changes it. Dependabot updates
+only `rev`. [Renovate](https://docs.renovatebot.com/modules/manager/pre-commit/) also updates
+`additional_dependencies` once you enable its `pre-commit` manager and add `language: python` to
+each hook.
 
 ### clang-format
 
@@ -236,7 +246,7 @@ See [Performance optimization](https://github.com/cpp-linter/cpp-linter-hooks#pe
 ```yaml
 repos:
   - repo: https://github.com/cpp-linter/cpp-linter-hooks
-    rev: v1.10.0  # includes --fix support
+    rev: v1.11.0  # includes --fix support
     hooks:
       - id: clang-tidy
         args: [--fix]
@@ -270,7 +280,7 @@ project adds `-xc++` to it; otherwise a flag such as `-std=c++17` fails on every
 ```yaml
 repos:
   - repo: https://github.com/cpp-linter/cpp-linter-hooks
-    rev: v1.10.0
+    rev: v1.11.0
     hooks:
       - id: clang-tidy
         # Auto-detects ./build/compile_commands.json if present
@@ -325,7 +335,7 @@ Three self-contained templates plus quick snippets for other common setups.
 
 ```yaml
 - repo: https://github.com/cpp-linter/cpp-linter-hooks
-  rev: v1.10.0
+  rev: v1.11.0
   hooks:
     - id: clang-format
       args: [--style=file]
@@ -339,7 +349,7 @@ or `-j`:
 
 ```yaml
 - repo: https://github.com/cpp-linter/cpp-linter-hooks
-  rev: v1.10.0
+  rev: v1.11.0
   hooks:
     - id: clang-tidy
       args: [--jobs=4]
@@ -347,8 +357,8 @@ or `-j`:
 
 > [!WARNING]
 > When `args` include `--fix`, `-fix`, `-fix-errors` or `--export-fixes`, the hook ignores
-> `--jobs`. pre-commit itself still runs the hook on groups of files in parallel, so each group
-> overwrites a shared `--export-fixes` file and fixes to the same header can collide. Add
+> `--jobs`, and the groups of files that pre-commit runs in parallel take turns, so fixes to a
+> shared header do not collide. Each group still overwrites a shared `--export-fixes` file; add
 > `require_serial: true` to the hook to run it once for all files.
 
 With LLVM 21 and older, clang-tidy enables the `clang-analyzer-*` checks by default unless your
@@ -376,7 +386,7 @@ This approach ensures that only modified files are checked, further speeding up 
 ```yaml
 repos:
   - repo: https://github.com/cpp-linter/cpp-linter-hooks
-    rev: v1.10.0
+    rev: v1.11.0
     hooks:
       - id: clang-format
         args: [--style=file, --verbose]   # Shows processed files
@@ -395,7 +405,7 @@ mirror of the clang-format wheel.
 | Custom configuration files       | `.clang-format`, `.clang-tidy`            | `.clang-format`                        |
 | Specify tool version             | `--version`                               | via `rev` tag (e.g. `rev: v21.1.8`)    |
 | `rev` tag meaning                | Project version, not the tool version     | Equals the clang-format version directly |
-| Default file types               | C, C++                                    | C, C++, C#, CUDA, Java, JavaScript, JSON, Objective-C, proto, textproto, Metal |
+| Default file types               | C, C++, CUDA (clang-tidy: C, C++)       | C, C++, C#, CUDA, Java, JavaScript, JSON, Objective-C, proto, textproto, Metal |
 | Supports passing format style string | via `--style`                         | via `--style`                          |
 | Verbose output                   | via `--verbose`                           | via `--verbose`                        |
 | Dry-run mode                     | via `--dry-run`                           | via `--dry-run --Werror`               |

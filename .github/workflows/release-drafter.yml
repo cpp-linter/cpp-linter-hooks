@@ -56,11 +56,25 @@ jobs:
             README.md examples/*/README.md
           git diff --stat
 
+      # The cpp-linter-publisher App (the org's RELEASE_APP_CLIENT_ID variable
+      # and RELEASE_APP_PRIVATE_KEY secret) opens the pull request and signs
+      # its commit, as cpp-linter[bot], and GitHub runs CI on it. Without the
+      # App, github-actions opens it.
+      - name: Get a cpp-linter-publisher token
+        id: app
+        if: steps.draft.outputs.tag != '' && vars.RELEASE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write # push the branch
+          permission-pull-requests: write # open the pull request
+
       - name: Open or update the pull request
         if: steps.draft.outputs.tag != ''
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
-          token: ${{ github.token }}
+          token: ${{ steps.app.outputs.token || github.token }}
           sign-commits: true
           branch: bump-readme-rev
           delete-branch: true
