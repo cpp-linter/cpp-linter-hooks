@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable
+from itertools import pairwise
 from pathlib import Path
 
 # Bump this to drop every entry written by an older version of the hooks.
@@ -272,9 +273,8 @@ class TidyCache:
             self._file_hash(path),
         ):
             h.update(part.encode("utf-8", "surrogateescape") + b"\0")
-        for arg in command:
-            if arg.startswith(("--config-file=", "-config-file=")):
-                h.update(self._file_hash(arg.partition("=")[2]).encode())
+        for config in _option_values(command, "config-file"):
+            h.update(self._file_hash(config).encode())
         folder = os.path.dirname(path)
         while True:
             for name in CONFIG_FILES:
@@ -294,16 +294,8 @@ class TidyCache:
 
     def _config_reads_unlisted(self, path: str, command: list[str]) -> bool:
         """Return whether ExtraArgs of the file's configuration read unlisted files."""
-        texts = [
-            arg.partition("=")[2]
-            for arg in command
-            if arg.startswith(("--config=", "-config="))
-        ]
-        configs = [
-            arg.partition("=")[2]
-            for arg in command
-            if arg.startswith(("--config-file=", "-config-file="))
-        ]
+        texts = _option_values(command, "config")
+        configs = _option_values(command, "config-file")
         folder = os.path.dirname(path)
         while True:
             configs.append(os.path.join(folder, ".clang-tidy"))
@@ -411,6 +403,16 @@ class TidyCache:
             for slot in self.root.iterdir():
                 if slot.is_dir() and now - slot.stat().st_mtime > MAX_AGE:
                     shutil.rmtree(slot, ignore_errors=True)
+
+
+def _option_values(command: list[str], name: str) -> list[str]:
+    """Return an option's values, from ``--name=value`` and ``--name value``."""
+    options = (f"--{name}", f"-{name}")
+    values = [
+        arg.partition("=")[2] for arg in command if arg.partition("=")[0] in options
+    ]
+    values += [value for option, value in pairwise(command) if option in options]
+    return [value for value in values if value]
 
 
 def _args(unit: dict) -> list[str]:

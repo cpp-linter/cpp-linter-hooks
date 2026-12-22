@@ -506,9 +506,27 @@ def test_forced_include_in_config_skips_the_cache(project, version, config):
     assert make_cache(project).key(["clang-tidy", "a.cpp"], "a.cpp") is None
 
 
-def test_forced_include_in_config_option_skips_the_cache(project, version):
-    command = ["clang-tidy", "--config={ExtraArgs: [-include, f.h]}", "a.cpp"]
+@pytest.mark.parametrize(
+    "option",
+    [
+        ["--config={ExtraArgs: [-include, f.h]}"],
+        ["--config", "{ExtraArgs: [-include, f.h]}"],
+    ],
+)
+def test_forced_include_in_config_option_skips_the_cache(project, version, option):
+    command = ["clang-tidy", *option, "a.cpp"]
     assert make_cache(project).key(command, "a.cpp") is None
+
+
+@pytest.mark.parametrize(
+    "option", [["--config-file=ci.yaml"], ["--config-file", "ci.yaml"]]
+)
+def test_changed_config_file_changes_the_key(project, version, option):
+    command = ["clang-tidy", *option, "a.cpp"]
+    (project / "ci.yaml").write_text("Checks: '-*,misc-*'\n")
+    before = make_cache(project).key(command, "a.cpp")
+    (project / "ci.yaml").write_text("Checks: '-*,modernize-*'\n")
+    assert make_cache(project).key(command, "a.cpp") != before
 
 
 def test_include_cleaner_check_keeps_the_cache(project, version):

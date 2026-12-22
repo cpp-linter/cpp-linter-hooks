@@ -254,13 +254,10 @@ repos:
 
 #### Cached results
 
-The hook keeps each file's clang-tidy result in `.git/cpp-linter-hooks/`, and reuses it while the
-file, the headers it includes, the configuration and the arguments stay the same. So running the
-hook again, for example after a failed commit, checks only what changed: on
-[fmt](https://github.com/fmtlib/fmt), 4 changed files took 38 s the first time and 0.4 s the
-second. Runs with `--fix` or `--export-fixes` are not cached. Like ccache, the cache does not notice
-a new header that comes earlier in the include path than the one a file used; delete
-`.git/cpp-linter-hooks/` after adding one. Add `--no-cache` to `args` to check every file each time.
+The hook reuses a file's clang-tidy result while the file, its headers, the configuration and the
+arguments stay the same. On [fmt](https://github.com/fmtlib/fmt), 4 files took 38 s the first time
+and 0.4 s the second. Results are in `.git/cpp-linter-hooks/`; delete that folder after adding a
+header that shadows another one, or add `--no-cache` to `args`.
 
 ### Compilation database
 
