@@ -615,6 +615,8 @@ def _split_source_files(args: list[str]) -> tuple[list[str], list[str]]:
     while split_idx > 0:
         arg = args[split_idx - 1]
         previous = args[split_idx - 2] if split_idx > 1 else ""
+        if arg.startswith("-") and not os.path.isfile(arg):
+            break  # An option, even with a value such as -header-filter=.*\.h
         if not _looks_like_source_file(arg) and (
             previous.startswith("-") or not os.path.isfile(arg)
         ):
