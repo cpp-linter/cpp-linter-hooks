@@ -1286,6 +1286,47 @@ def test_line_filter_reaches_each_parallel_run(monkeypatch, mock_exec):
     ]
 
 
+@pytest.mark.parametrize(
+    "first, second, shown",
+    [
+        ("./a.h", "/x/a.h", 1),
+        ("/x/inc/a.h", "../inc/a.h", 1),
+        ("a.h", "./a.h", 1),
+        ("..\\inc\\a.h", "/x/inc/a.h", 1),
+        ("/x/a.h", "/y/a.h", 2),
+        ("./a.h", "/x/data.h", 2),
+    ],
+)
+def test_header_warning_with_two_spellings_is_shown_once(first, second, shown):
+    text = "{0}:2:26: warning: w [check]\n  2 | code\n{0}:1:1: note: n"
+    results = [(1, text.format(path)) for path in (first, second)]
+    output = clang_tidy._combine_outputs(results)
+    assert output.count("warning: w") == output.count("note: n") == shown
+
+
+def test_same_warning_in_two_headers_is_shown_twice(tmp_path, monkeypatch):
+    """A relative path that exists here is one file, not any path that ends with it."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.h").touch()
+    text = "{}:2:26: warning: w [check]\n  2 | code"
+    for other, shown in ((tmp_path / "sub" / "a.h", 2), (tmp_path / "a.h", 1)):
+        results = [(1, text.format("./a.h")), (1, text.format(other))]
+        assert clang_tidy._combine_outputs(results).count("warning: w") == shown
+
+
+@pytest.mark.parametrize(
+    "budget, listed", [(100_000, {"a.cpp", "a.h", "x.inc", "config"}), (1, {"a.cpp"})]
+)
+def test_line_filter_of_one_file_lists_changed_headers(monkeypatch, budget, listed):
+    """A header's warning can depend on the file that includes it."""
+    monkeypatch.setattr(clang_tidy, "COMMAND_LINE_BUDGET", budget)
+    monkeypatch.setattr(clang_tidy.os, "sep", "/")
+    lines = {name: [[1, 1]] for name in ("a.cpp", "a.h", "x.inc", "config", "b.cpp")}
+    command = clang_tidy._file_command(["clang-tidy"], "a.cpp", lines, ())
+    entries = json.loads(command[1].partition("=")[2])
+    assert {entry["name"] for entry in entries} == listed
+
+
 def test_line_filter_lists_longer_names_first(monkeypatch):
     # clang-tidy uses the first name that ends the reported path, and
     # "data.cpp" ends with "a.cpp".

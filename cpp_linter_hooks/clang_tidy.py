@@ -60,6 +60,25 @@ SOURCE_FILE_SUFFIXES = {
     ".tpp",
     ".txx",
 }
+# Files that are compiled themselves. Every other file, such as a .h or .inc,
+# is included by them, so its warnings can show up there.
+COMPILED_FILE_SUFFIXES = {
+    ".c",
+    ".cc",
+    ".ccm",
+    ".cp",
+    ".cpp",
+    ".cppm",
+    ".cxx",
+    ".cxxm",
+    ".c++",
+    ".c++m",
+    ".cu",
+    ".ino",
+    ".ixx",
+    ".m",
+    ".mm",
+}
 COMPILE_COMMANDS_HINT = """\
 Generate compile_commands.json with one of:
   CMake: cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
@@ -101,6 +120,9 @@ NOISE_LINE_PATTERNS = (
 # the code it points at and the fix-it hints.
 DIAGNOSTIC_LINE = re.compile(r"^.+:\d+:\d+: (?:warning|error): ")
 CONTINUATION_LINE = re.compile(r"^(?:\s|.+:\d+:\d+: note: )")
+DIAGNOSTIC_PATH = re.compile(
+    r"^(.+?)(?=:\d+:\d+: (?:warning|error|note): )", re.MULTILINE
+)
 
 # Options whose value is a comma-separated list of check globs.
 CHECK_GLOB_OPTIONS = (
@@ -718,22 +740,45 @@ def _diagnostic_blocks(output: str) -> list[tuple[bool, str]]:
     return [(is_diagnostic, "\n".join(lines)) for is_diagnostic, lines in blocks]
 
 
+def _same_path(first: str, second: str) -> bool:
+    """Return whether two paths in clang-tidy's output can be the same file.
+
+    A header is "./a.h" in a file that includes it, relative to a folder of the
+    compilation database, but an absolute path when it is checked itself.
+    """
+    first, second = first.replace("\\", "/"), second.replace("\\", "/")
+    if first == second:
+        return True
+    for short, long in ((first, second), (second, first)):
+        if os.path.isabs(short):
+            continue
+        if os.path.isfile(short):  # Relative to this folder, so no need to guess.
+            return os.path.abspath(short) == os.path.abspath(long)
+        tail = re.sub(r"^(?:\.\.?/)+", "", short)
+        if f"/{long}".endswith(f"/{tail}"):
+            return True
+    return False
+
+
 def _combine_outputs(results: list[tuple[int, str]]) -> str:
     """Join non-empty clang-tidy outputs from multiple executions.
 
     A header's diagnostic that several files' runs report is kept once, as one
     clang-tidy run over all the files does.
     """
-    seen: set[str] = set()
+    # The paths of each diagnostic, by its text without them.
+    seen: dict[str, list[list[str]]] = {}
     parts: list[str] = []
     for _, output in results:
         if not output:
             continue
         for is_diagnostic, text in _diagnostic_blocks(output):
             if is_diagnostic:
-                if text in seen:
+                paths = DIAGNOSTIC_PATH.findall(text)
+                same_text = seen.setdefault(DIAGNOSTIC_PATH.sub("", text), [])
+                if any(all(map(_same_path, paths, other)) for other in same_text):
                     continue
-                seen.add(text)
+                same_text.append(paths)
             parts.append(text)
     return "\n".join(parts)
 
@@ -750,13 +795,30 @@ def _file_command(
     lines: dict[str, LineRanges] | None,
     compiler_args: tuple[str, ...],
 ) -> list[str]:
-    """Build the command that checks one file, with its own line filter."""
-    line_filter = (
-        []
-        if lines is None
-        else [_line_filter_option({source_file: lines[source_file]})]
-    )
-    return [*command_prefix, *line_filter, source_file, *compiler_args]
+    """Build the command that checks one file, with its own line filter.
+
+    The filter also lists the changed headers, as many as fit in the command:
+    some of their warnings only show up in a file that includes them.
+    """
+    if lines is None:
+        return [*command_prefix, source_file, *compiler_args]
+    listed = {source_file: lines[source_file]}
+    fixed = [*command_prefix, source_file, *compiler_args]
+    budget = COMMAND_LINE_BUDGET - sum(map(_command_line_length, fixed))
+    budget -= _command_line_length(_line_filter_option(listed))
+    for path, ranges in lines.items():
+        if path == source_file or Path(path).suffix.lower() in COMPILED_FILE_SUFFIXES:
+            continue
+        budget -= _command_line_length(_line_filter_option({path: ranges}))
+        if budget < 0:
+            break
+        listed[path] = ranges
+    return [
+        *command_prefix,
+        _line_filter_option(listed),
+        source_file,
+        *compiler_args,
+    ]
 
 
 def _exec_serial_clang_tidy(

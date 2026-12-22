@@ -234,6 +234,20 @@ def test_file_changed_during_the_run_is_not_stored(project, version):
     assert not list((project / ".cache").glob("*/headers.json"))
 
 
+@pytest.mark.parametrize("changed", ["a.cpp", ".clang-tidy"])
+def test_file_replaced_during_the_run_is_not_stored(project, version, changed):
+    """The content is the same afterwards, but clang-tidy may have read another one."""
+    (project / ".clang-tidy").write_text("Checks: '-*,misc-*'\n")
+
+    def tidy(command):
+        future = time.time() + 60
+        os.utime(project / changed, (future, future))
+        return 0, f". {project / 'a.h'}\n"
+
+    make_cache(project).run(["clang-tidy", "a.cpp"], "a.cpp", tidy)
+    assert not list((project / ".cache").glob("*/headers.json"))
+
+
 def test_header_changed_during_the_run_is_not_stored(project, version):
     def tidy(command):
         future = time.time() + 60
@@ -544,6 +558,23 @@ def test_forced_include_in_config_skips_the_cache(project, version, config):
 def test_forced_include_in_config_option_skips_the_cache(project, version, option):
     command = ["clang-tidy", *option, "a.cpp"]
     assert make_cache(project).key(command, "a.cpp") is None
+
+
+def test_source_date_epoch_changes_the_key(project, version, monkeypatch):
+    before = make_cache(project).key(["clang-tidy", "a.cpp"], "a.cpp")
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "0")
+    assert make_cache(project).key(["clang-tidy", "a.cpp"], "a.cpp") != before
+
+
+def test_headers_start_in_the_working_directory_after_dashes(project, version):
+    """clang-tidy does not use the database when compiler arguments follow "--"."""
+    entry = {"directory": str(project / "build"), "file": "../a.cpp", "command": "c++"}
+    write_db(project / "build", [entry])
+    command = ["clang-tidy", "-p", "build", "a.cpp", "--", "-Iinc"]
+    cache = make_cache(project, compile_db="build")
+    cache.run(command, "a.cpp", lambda _: (0, ". a.h\n"))
+    stored = next((project / ".cache").glob("*/headers.json")).read_text()
+    assert str(project / "a.h") in json.loads(stored)
 
 
 @pytest.mark.parametrize(
