@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -532,6 +533,36 @@ def test_fix_errors_in_args_forces_serial_execution():
     assert "-fix-errors" in cmd
     assert "a.cpp" in cmd
     assert "b.cpp" in cmd
+
+
+@pytest.mark.parametrize(
+    ("args", "locks"), [(["--fix"], 1), (["-fix-errors"], 1), ([], 0)]
+)
+def test_fixes_run_under_the_fix_lock(args, locks):
+    """Hook processes that pre-commit runs in parallel take turns to apply fixes."""
+    events = []
+
+    @contextmanager
+    def lock():
+        events.append("lock")
+        yield
+        events.append("unlock")
+
+    def run(command):
+        events.append("run")
+        return 0, ""
+
+    with (
+        patch("cpp_linter_hooks.clang_tidy.fix_lock", lock),
+        patch("cpp_linter_hooks.clang_tidy._exec_clang_tidy", run),
+        patch(
+            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
+            return_value=(None, None),
+        ),
+    ):
+        run_clang_tidy([*args, "-p", "./build", "a.cpp"])
+
+    assert events == ["lock"] * locks + ["run"] + ["unlock"] * locks
 
 
 # --- offline tests: tool resolution and clang-tidy processes are mocked ---
@@ -1387,6 +1418,16 @@ def test_real_tool_fixes_only_the_changed_lines(braces_repo):
     assert "if (x > 2) {" in fixed
     assert "if (x) {" not in fixed
     assert "if (x > 1) {" not in fixed
+
+
+@pytest.mark.parametrize("dashes", ["-", "--"])
+def test_real_tool_accepts_header_filter_with_one_or_two_dashes(braces_repo, dashes):
+    ret, output = run_clang_tidy(
+        [*CHECK_BRACES, f"{dashes}header-filter=.*", "braces.cpp"]
+    )
+
+    assert ret == 1
+    assert "braces.cpp:6:" in output
 
 
 def test_real_tool_keeps_the_lines_of_files_with_similar_names(braces_repo, tmp_path):

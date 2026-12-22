@@ -7,6 +7,7 @@ import subprocess
 import sys
 from argparse import ArgumentParser, ArgumentTypeError
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 
 from cpp_linter_hooks.changed_lines import (
@@ -15,7 +16,11 @@ from cpp_linter_hooks.changed_lines import (
     diff_range,
     normalize,
 )
-from cpp_linter_hooks.util import file_argument, resolve_install_with_diagnostics
+from cpp_linter_hooks.util import (
+    file_argument,
+    fix_lock,
+    resolve_install_with_diagnostics,
+)
 
 COMPILE_DB_SEARCH_DIRS = ["build", "out", "cmake-build-debug", "_build", "builddir"]
 # Searched after COMPILE_DB_SEARCH_DIRS. When a pattern matches several
@@ -146,7 +151,10 @@ def _positive_int(value: str) -> int:
     return jobs
 
 
-parser = ArgumentParser()
+# No -h: argparse would read clang-tidy's -header-filter=... as -h, print the help
+# and exit with 0, so the hook would pass without checking anything.
+parser = ArgumentParser(add_help=False)
+parser.add_argument("--help", action="help", help="Show this help message and exit")
 parser.add_argument(
     "--version",
     default=None,
@@ -754,7 +762,8 @@ def run_clang_tidy(args=None) -> tuple[int, str]:
     # Parallel execution is unsafe when arguments include flags that write to a
     # shared output path (e.g., --export-fixes fixes.yaml) or that apply in-place
     # fixes (-fix, -fix-errors, -fix-notes), since multiple clang-tidy processes
-    # may attempt to modify the same header file concurrently.
+    # may attempt to modify the same header file concurrently. pre-commit also runs
+    # several hook processes at once, so those take turns (fix_lock).
     unsafe_parallel = hook_args.fix or bool(names & FIX_NAMES)
 
     if hook_args.jobs > 1 and len(source_files) > 1 and not unsafe_parallel:
@@ -766,9 +775,10 @@ def run_clang_tidy(args=None) -> tuple[int, str]:
             compiler_args,
         )
     else:
-        retval, output = _exec_serial_clang_tidy(
-            [executable] + clang_tidy_args, source_files, lines, compiler_args
-        )
+        with fix_lock() if unsafe_parallel else nullcontext():
+            retval, output = _exec_serial_clang_tidy(
+                [executable] + clang_tidy_args, source_files, lines, compiler_args
+            )
 
     if NO_CHECKS_ERROR in output:
         # Other runs' warnings stay; the hint explains the error once.
