@@ -60,10 +60,23 @@ ENV_VARIABLES = (
     "OBJC_INCLUDE_PATH",
 )
 # Compiler arguments that read files -H does not list.
-UNLISTED_INPUTS = ("-include", "-imacros", "--include", "-ivfsoverlay", "--vfsoverlay")
+UNLISTED_INPUTS = (
+    "-include",
+    "-imacros",
+    "--include",
+    "-wp,",
+    "-ivfsoverlay",
+    "--vfsoverlay",
+    # The headers of a clang module are read when the module is built.
+    "-fmodule",
+    "-fcxx-modules",
+    "-fprebuilt-module",
+)
 # The same arguments in a .clang-tidy ExtraArgs list or a --config option,
 # where they stand after a quote, a bracket, a comma or a space.
-UNLISTED_IN_CONFIG = re.compile(rf"""(?:^|[\s'"\[,])(?:{"|".join(UNLISTED_INPUTS)})""")
+UNLISTED_IN_CONFIG = re.compile(
+    rf"""(?:^|[\s'"\[,])(?:{"|".join(UNLISTED_INPUTS)})""", re.IGNORECASE
+)
 EXTRA_ARG_OPTIONS = tuple(
     f"{dashes}extra-arg{before}="
     for dashes in ("--", "-")
