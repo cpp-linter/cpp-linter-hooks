@@ -562,6 +562,29 @@ def test_vfs_overlay_skips_the_cache(project, version):
     assert make_cache(project).key(command, "a.cpp") is None
 
 
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "-fmodules",
+        "-fcxx-modules",
+        "-fmodule-map-file=m.modulemap",
+        "-fprebuilt-module-path=m",
+        "-Wp,-include,f.h",
+    ],
+)
+def test_modules_and_preprocessor_options_skip_the_cache(project, version, flag):
+    command = ["clang-tidy", "a.cpp"]
+    config = project / ".clang-tidy"
+    config.write_text(f"ExtraArgs: ['{flag}']\n")
+    assert make_cache(project).key(command, "a.cpp") is None
+    config.unlink()
+    assert make_cache(project).key(command, "a.cpp") is not None
+    arguments = ["c++", flag, "-c", "a.cpp"]
+    entry = {"directory": str(project), "file": "a.cpp", "arguments": arguments}
+    write_db(project, [entry])
+    assert make_cache(project).key(command, "a.cpp") is None
+
+
 def test_header_changed_between_two_files_is_not_stored(project, version):
     """The header's hash is read once, so it can be older than the second file's run."""
     (project / "b.cpp").write_text('#include "a.h"\n')
