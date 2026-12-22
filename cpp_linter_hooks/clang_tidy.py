@@ -16,6 +16,7 @@ from cpp_linter_hooks.changed_lines import (
     diff_range,
     normalize,
 )
+from cpp_linter_hooks.compile_db import COMPILE_COMMANDS_JSON, adapt_database
 from cpp_linter_hooks.tidy_cache import TidyCache, cache_dir
 from cpp_linter_hooks.util import (
     file_argument,
@@ -28,7 +29,6 @@ COMPILE_DB_SEARCH_DIRS = ["build", "out", "cmake-build-debug", "_build", "buildd
 # directories, the most recently written compile_commands.json wins.
 COMPILE_DB_SEARCH_GLOBS = ["cmake-build-*", "build-*", "build/*", "out/build/*"]
 # Files clang-tidy finds by itself in a source file's directory or its parents.
-COMPILE_COMMANDS_JSON = "compile_commands.json"
 COMPILATION_DATABASE_FILES = (COMPILE_COMMANDS_JSON, "compile_flags.txt")
 # Windows limits a whole command line to 32,767 characters and Linux limits one
 # argument to 128 KiB. Commands that carry a --line-filter stay below this.
@@ -255,22 +255,34 @@ def _find_compile_commands() -> str | None:
     return None
 
 
-def _has_compilation_database(source_files: list[str]) -> bool:
-    """Return whether clang-tidy finds a compilation database by itself.
+def _nearest_database(folder: str) -> Path | None:
+    """Return the compilation database in *folder* or its nearest parent."""
+    # Every run comes through here, so plain strings rather than the slower pathlib.
+    while True:
+        for name in COMPILATION_DATABASE_FILES:
+            if os.path.isfile(f"{folder}{os.sep}{name}"):
+                return Path(folder, name)
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return None
+        folder = parent
+
+
+def _own_databases(source_files: list[str]) -> set[Path | None]:
+    """Return the compilation databases clang-tidy finds by itself.
 
     Without -p, clang-tidy looks for compile_commands.json or compile_flags.txt
-    in each source file's directory and then in its parents.
+    in each source file's directory and then in its parents. None stands for a
+    file without either.
     """
-    seen: set[Path] = set()
-    for source_file in source_files:
-        directory = Path(source_file).absolute().parent
-        for candidate in (directory, *directory.parents):
-            if candidate in seen:
-                break
-            seen.add(candidate)
-            if any((candidate / name).is_file() for name in COMPILATION_DATABASE_FILES):
-                return True
-    return False
+    cwd = os.getcwd()
+    folders = {os.path.dirname(os.path.join(cwd, f)) for f in source_files}
+    return {_nearest_database(folder) for folder in folders}
+
+
+def _has_compilation_database(source_files: list[str]) -> bool:
+    """Return whether clang-tidy finds a compilation database by itself."""
+    return any(_own_databases(source_files))
 
 
 def _has_option(args: list[str], *names: str) -> bool:
@@ -305,6 +317,32 @@ def _gives_compile_flags(args: list[str]) -> bool:
 def _is_ci() -> bool:
     """Return whether the hook runs in CI, as the CI environment variable says."""
     return os.environ.get("CI", "").strip().lower() not in ("", "0", "false", "no")
+
+
+def _use_readable_database(
+    args: list[str], source_files: list[str], executable: str, find: bool
+) -> list[str]:
+    """Return clang-tidy's args with a database it can read, given with -p.
+
+    *find* says whether to look for the database clang-tidy would find by
+    itself, when args have no -p.
+    """
+    position = next((i for i, arg in enumerate(args) if arg.startswith("-p=")), None)
+    if position is not None:
+        directory, end = args[position][3:], position + 1
+    elif "-p" in args[:-1]:
+        position = args.index("-p")
+        directory, end = args[position + 1], position + 2
+    else:
+        databases = _own_databases(source_files) if find else set()
+        database = databases.pop() if len(databases) == 1 else None
+        if database is None or database.name != COMPILE_COMMANDS_JSON:
+            return args
+        directory, position, end = str(database.parent), 0, 0
+    adapted = adapt_database(directory, executable)
+    if adapted == directory:
+        return args
+    return [*args[:position], "-p", adapted, *args[end:]]
 
 
 def _missing_compile_db_result() -> tuple[int, str]:
@@ -843,6 +881,19 @@ def run_clang_tidy(args=None) -> tuple[int, str]:
     # Run the executable that was resolved, not whatever comes first on PATH.
     executable = str(tool_path) if tool_path else "clang-tidy"
     _set_macos_sdkroot(hook_args.verbose)
+    readable_args = _use_readable_database(
+        clang_tidy_args,
+        source_files,
+        executable,
+        find=not hook_args.no_compile_commands,
+    )
+    if hook_args.verbose and readable_args != clang_tidy_args:
+        print(
+            "Using a copy of compile_commands.json corrected for clang-tidy, in "
+            f"{readable_args[readable_args.index('-p') + 1]}",
+            file=sys.stderr,
+        )
+    clang_tidy_args = readable_args
 
     # -quiet hides clang-tidy's statistics about suppressed warnings; --verbose
     # keeps clang-tidy's full output.
@@ -866,7 +917,7 @@ def run_clang_tidy(args=None) -> tuple[int, str]:
     if not hook_args.no_cache and not unsafe_parallel:
         root = cache_dir()
         if root is not None:
-            database = compile_db_path or _option_value(clang_tidy_args, "-p")
+            database = _option_value(clang_tidy_args, "-p")
             cache = TidyCache(root, executable, database)
 
     if hook_args.jobs > 1 and len(source_files) > 1 and not unsafe_parallel:
