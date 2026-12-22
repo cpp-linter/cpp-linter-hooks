@@ -30,9 +30,10 @@ jobs:
           b=bin; [ "$RUNNER_OS" = Windows ] && b=Scripts
           echo "M=$RUNNER_TEMP/m/$b/clang-tidy-hook" >> "$GITHUB_ENV"
           echo "N=$RUNNER_TEMP/n/$b/clang-tidy-hook" >> "$GITHUB_ENV"
-          curl -sL https://github.com/cpp-linter/cpp-linter-hooks/archive/80e0ed4.tar.gz | tar xz -C "$RUNNER_TEMP"
+          git fetch -q --depth 1 https://github.com/cpp-linter/cpp-linter-hooks 80e0ed485e2f11d4f9db9058bb75ba8becfe4859
+          git worktree add -q --detach ../main-hooks FETCH_HEAD
           export SETUPTOOLS_SCM_PRETEND_VERSION=1.11.0
-          "$RUNNER_TEMP/m/$b/python" -m pip install -q "$RUNNER_TEMP"/cpp-linter-hooks-80e0ed4*/ clang-tidy==23.1.6
+          "$RUNNER_TEMP/m/$b/python" -m pip install -q ../main-hooks clang-tidy==23.1.6
           "$RUNNER_TEMP/n/$b/python" -m pip install -q . clang-tidy==23.1.6
       - name: Changed lines against main
         shell: bash
