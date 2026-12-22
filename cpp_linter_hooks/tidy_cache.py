@@ -58,6 +58,7 @@ ENV_VARIABLES = (
     "C_INCLUDE_PATH",
     "CPLUS_INCLUDE_PATH",
     "OBJC_INCLUDE_PATH",
+    "SOURCE_DATE_EPOCH",
 )
 # Compiler arguments that read files -H does not list.
 UNLISTED_INPUTS = (
@@ -242,7 +243,10 @@ class TidyCache:
     def key(self, command: list[str], source: str) -> str | None:
         """Hash what clang-tidy reads besides the headers, or None to skip."""
         path = os.path.abspath(source)
-        database, flags_folder = self._database(path)
+        # Compiler arguments after "--" take the place of a database.
+        database, flags_folder = (
+            (None, None) if "--" in command else self._database(path)
+        )
         all_units, db_hash, db_unlisted = (
             self._load_units(database) if database else ({}, "", False)
         )
@@ -355,10 +359,13 @@ class TidyCache:
         returncode, output = runner([command[0], LIST_HEADERS, *command[1:]])
         listed, output = split_header_list(output)
         headers = self._resolve(key, listed)
-        if headers is not None and self._storable(
-            returncode, output, source, source_hash, headers
-        ):
-            self._store(key, headers + _header_configs(headers), returncode, output)
+        if headers is not None:
+            configs = _header_configs(headers)
+            read = [source, *headers, *filter(os.path.exists, configs)]
+            # Hash the headers before the last check that nothing has changed.
+            headers_hash = self._headers_hash(headers + configs)
+            if self._storable(returncode, output, source_hash, read):
+                self._store(key, headers + configs, headers_hash, returncode, output)
         return returncode, output
 
     def _resolve(self, key: str, headers: list[str]) -> list[str] | None:
@@ -373,26 +380,26 @@ class TidyCache:
             resolved.add(os.path.normpath(header))
         return sorted(resolved)
 
-    def _storable(self, returncode, output, source, source_hash, headers):
+    def _storable(self, returncode, output, source_hash, read):
+        """Return whether a result can be reused; *read* starts with the source."""
         if returncode not in (0, 1) or any(s in output for s in UNCACHEABLE_OUTPUT):
             return False
         # A file that changed while clang-tidy ran would get an old result.
-        source = os.path.abspath(source)
         try:
-            unchanged = hashlib.sha256(Path(source).read_bytes()).hexdigest()
+            unchanged = hashlib.sha256(Path(read[0]).read_bytes()).hexdigest()
             if unchanged != source_hash:
                 return False
-            return all(os.stat(h).st_mtime < self._started for h in headers)
+            return all(os.stat(f).st_mtime < self._started for f in read)
         except OSError:
             return False
 
-    def _store(self, key: str, headers: list[str], returncode: int, output: str):
+    def _store(self, key, headers, headers_hash, returncode, output):
         slot = self.root / key
         # A result that cannot be saved is simply checked again next time.
         with contextlib.suppress(OSError):
             slot.mkdir(parents=True, exist_ok=True)
             result = {"returncode": returncode, "output": output}
-            _write(slot / f"{self._headers_hash(headers)}.json", json.dumps(result))
+            _write(slot / f"{headers_hash}.json", json.dumps(result))
             _write(slot / "headers.json", json.dumps(headers))
 
     def _prune(self) -> None:
