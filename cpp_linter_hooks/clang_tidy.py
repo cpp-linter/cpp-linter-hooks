@@ -240,6 +240,19 @@ def _find_compile_commands() -> str | None:
     return None
 
 
+def _nearest_database(folder: str) -> Path | None:
+    """Return the compilation database in *folder* or its nearest parent."""
+    # Every run comes through here, so plain strings rather than the slower pathlib.
+    while True:
+        for name in COMPILATION_DATABASE_FILES:
+            if os.path.isfile(f"{folder}{os.sep}{name}"):
+                return Path(folder, name)
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return None
+        folder = parent
+
+
 def _own_databases(source_files: list[str]) -> set[Path | None]:
     """Return the compilation databases clang-tidy finds by itself.
 
@@ -247,20 +260,9 @@ def _own_databases(source_files: list[str]) -> set[Path | None]:
     in each source file's directory and then in its parents. None stands for a
     file without either.
     """
-    found: dict[Path, Path | None] = {}
-    for source_file in source_files:
-        start = Path(source_file).absolute().parent
-        if start not in found:
-            found[start] = next(
-                (
-                    folder / name
-                    for folder in (start, *start.parents)
-                    for name in COMPILATION_DATABASE_FILES
-                    if (folder / name).is_file()
-                ),
-                None,
-            )
-    return set(found.values())
+    cwd = os.getcwd()
+    folders = {os.path.dirname(os.path.join(cwd, f)) for f in source_files}
+    return {_nearest_database(folder) for folder in folders}
 
 
 def _has_compilation_database(source_files: list[str]) -> bool:
