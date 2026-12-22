@@ -25,6 +25,7 @@ from cpp_linter_hooks.util import (
     _version_satisfies,
     _versioned_executable,
     _versions_dir,
+    fix_lock,
     resolve_install,
     resolve_install_with_diagnostics,
 )
@@ -427,7 +428,7 @@ def test_install_lock_runs_unlocked_without_lock_support(
     ):
         entered = True
     assert entered
-    assert "Installing without a lock" in caplog.text
+    assert "Continuing without the install lock" in caplog.text
 
 
 def test_install_lock_waits_a_limited_time(tmp_path, monkeypatch):
@@ -439,6 +440,18 @@ def test_install_lock_waits_a_limited_time(tmp_path, monkeypatch):
     ):
         pass
     acquire.assert_called_once_with(timeout=300)
+
+
+def test_fix_lock_waits_without_a_limit(tmp_path, monkeypatch):
+    """Running unlocked would let two processes garble the same header."""
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    with (
+        patch("filelock.FileLock.acquire") as acquire,
+        patch("filelock.FileLock.release"),
+        fix_lock(),
+    ):
+        pass
+    acquire.assert_called_once_with(timeout=-1)
 
 
 def test_resolve_install_runs_under_install_lock():
