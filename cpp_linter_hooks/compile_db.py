@@ -182,6 +182,12 @@ class _Command:
             and not (i > 0 and options[i - 1] in PASS_ON)
         ]
 
+    def header_options(self) -> tuple[tuple[str, ...], str]:
+        """Return the options and the language that decide the header folders."""
+        options = tuple(o for o in self.options if o.startswith(HEADER_OPTIONS))
+        is_c = str(self.entry.get("file", "")).endswith(".c")
+        return options, "c" if is_c else "c++"
+
     def to_entry(self) -> dict:
         """Return the database entry with the edited command."""
         if not self.changed:
@@ -201,13 +207,11 @@ class _Command:
                 skip_value = False
             elif arg == "-include-pch":
                 skip_value = True
-            elif (
+            elif not (
                 arg == "-Werror"
                 or (self.name in CL and CL_UNWANTED.match(arg))
                 or self._is_missing_modmap(arg, modmaps)
             ):
-                pass
-            else:
                 if arg.startswith("-Werror="):
                     word, arg = (s.replace("-Werror=", "-W", 1) for s in (word, arg))
                 kept.append((word, arg))
@@ -311,12 +315,7 @@ def _adapt_compiler(executable: str, commands: list[_Command]) -> set[str]:
             extra += [*SILENCE, SILENCE_GCH]
         command.drop(unusable)
         if is_cross:
-            is_c = str(command.entry.get("file", "")).endswith(".c")
-            key = (
-                compiler,
-                tuple(o for o in command.options if o.startswith(HEADER_OPTIONS)),
-                "c" if is_c else "c++",
-            )
+            key = (compiler, *command.header_options())
             if key not in headers:
                 headers[key] = _cross_headers(*key)
             for folder in headers[key]:
