@@ -347,8 +347,8 @@ or `-j`:
 
 > [!WARNING]
 > When `args` include `--fix`, `-fix`, `-fix-errors` or `--export-fixes`, the hook ignores
-> `--jobs`. pre-commit itself still runs the hook on groups of files in parallel, so each group
-> overwrites a shared `--export-fixes` file and fixes to the same header can collide. Add
+> `--jobs`, and the groups of files that pre-commit runs in parallel take turns, so fixes to a
+> shared header do not collide. Each group still overwrites a shared `--export-fixes` file; add
 > `require_serial: true` to the hook to run it once for all files.
 
 With LLVM 21 and older, clang-tidy enables the `clang-analyzer-*` checks by default unless your
