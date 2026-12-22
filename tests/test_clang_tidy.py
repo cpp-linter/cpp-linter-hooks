@@ -736,6 +736,7 @@ def test_append_guidance_appends_every_matching_hint():
             (["--export-fixes", "fixes.yaml"], ["MAIN.C", "kernel.CU"]),
         ),
         (["src/Makefile"], (["src/Makefile"], [])),
+        ([r"-header-filter=.*\.h", "a.cpp"], ([r"-header-filter=.*\.h"], ["a.cpp"])),
     ),
 )
 def test_split_source_files(args, expected):
@@ -1428,6 +1429,14 @@ def test_real_tool_accepts_header_filter_with_one_or_two_dashes(braces_repo, das
 
     assert ret == 1
     assert "braces.cpp:6:" in output
+
+
+def test_real_tool_checks_changed_lines_with_a_header_filter_for_h_files(braces_repo):
+    _, without_filter = run_clang_tidy([*CHECK_BRACES, "braces.cpp"])
+    _, output = run_clang_tidy([*CHECK_BRACES, r"-header-filter=.*\.h", "braces.cpp"])
+
+    assert "braces.cpp:" in output
+    assert output == without_filter
 
 
 def test_real_tool_keeps_the_lines_of_files_with_similar_names(braces_repo, tmp_path):
