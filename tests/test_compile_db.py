@@ -15,6 +15,8 @@ import pytest
 from cpp_linter_hooks import clang_tidy, compile_db
 from cpp_linter_hooks.clang_tidy import run_clang_tidy
 
+SILENCE = " ".join(compile_db.SILENCE)
+
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
@@ -118,9 +120,7 @@ def test_copy_that_cannot_be_written(repo, tool, probe):
 def test_unknown_options_are_dropped(repo, tool, probe):
     probe.unusable, probe.noisy = {"-fmodules-ts"}, True
     write_db(repo, "g++ -fmodules-ts -Wlogical-op -c main.cpp")
-    assert adapted_command(tool) == (
-        "g++ -Qunused-arguments -Wno-unknown-warning-option -Wlogical-op -c main.cpp"
-    )
+    assert adapted_command(tool) == (f"g++ {SILENCE} -Wlogical-op -c main.cpp")
 
 
 def test_value_of_another_option_is_kept(repo, tool, probe):
@@ -128,6 +128,22 @@ def test_value_of_another_option_is_kept(repo, tool, probe):
     write_db(repo, "clang++ -Xclang -fcc1-only -fgcc-only -c main.cpp")
     assert adapted_command(tool) == "clang++ -Xclang -fcc1-only -c main.cpp"
     assert probe.calls == [("clang++", ["-fgcc-only"])]
+
+
+def test_option_named_without_its_value_is_dropped(repo, tool, probe):
+    probe.unusable = {"-mabi="}
+    write_db(repo, "g++ -mabi=ms -mavx -c main.cpp")
+    assert adapted_command(tool) == "g++ -mavx -c main.cpp"
+
+
+def test_options_that_would_spoil_the_probe_are_left_out(repo, tool, probe):
+    write_db(
+        repo,
+        "g++ -Wfatal-errors --param max-inline-insns-single=9 -fgcc-only -c a.cpp",
+        "g++ -w -c b.cpp",
+    )
+    compile_db.adapt_database("build", tool)
+    assert probe.calls == [("g++", ["-fgcc-only"])]
 
 
 def test_each_target_is_probed_by_itself(repo, tool, probe):
@@ -175,7 +191,7 @@ def test_cmake_clang_precompiled_header(repo, tool, probe):
         "-Xclang -include -Xclang /b/pch.hxx -c main.cpp",
     )
     assert adapted_command(tool) == (
-        "clang++ -Qunused-arguments -Wno-unknown-warning-option -Wno-ignored-gch "
+        f"clang++ {SILENCE} -Wno-ignored-gch "
         "-Winvalid-pch -Xclang -include -Xclang /b/pch.hxx -c main.cpp"
     )
 
@@ -183,13 +199,14 @@ def test_cmake_clang_precompiled_header(repo, tool, probe):
 def test_gcc_precompiled_header(repo, tool, probe):
     write_db(repo, "g++ -include /b/pch.hxx -c main.cpp")
     assert adapted_command(tool) == (
-        "g++ -Qunused-arguments -Wno-unknown-warning-option -Wno-ignored-gch "
-        "-include /b/pch.hxx -c main.cpp"
+        f"g++ {SILENCE} -Wno-ignored-gch -include /b/pch.hxx -c main.cpp"
     )
 
 
 def test_msvc(repo, tool, probe):
-    write_db(repo, "cl.exe /nologo /W4 /WX /Yupch.h /Fppch.pch /FIpch.h /c main.cpp")
+    write_db(
+        repo, "cl.exe /nologo /W4 /WX /analyze /Yupch.h /Fppch.pch /FIpch.h /c main.cpp"
+    )
     assert adapted_command(tool) == (
         "cl.exe -Qunused-arguments /nologo /W4 /FIpch.h /c main.cpp"
     )
@@ -202,6 +219,9 @@ def test_missing_modmap_is_dropped_until_it_exists(repo, tool, probe):
     # The build writes the file, but does not change compile_commands.json.
     (repo / "build" / "main.modmap").touch()
     assert compile_db.adapt_database("build", tool) == "build"
+    # "ninja clean" removes it again.
+    (repo / "build" / "main.modmap").unlink()
+    assert adapted_command(tool) == "clang++ @other.rsp -c main.cpp"
 
 
 def test_cross_compiler_headers(repo, tool, probe, monkeypatch):
@@ -280,7 +300,8 @@ def test_probe_reads_what_clang_tidy_rejects(monkeypatch):
             "error: unknown argument '-fanalyzer'; did you mean '-Xanalyzer'?\n"
             "error: unsupported option '-mlong-calls' for target 'x86_64'\n"
             "error: unsupported argument 'foo' to option '-mtune='\n"
-            "error: invalid value 'c++99' in '-std='\n"
+            "error: invalid value 'c++99' in '-std=c++99'\n"
+            "error: invalid value 'json' in '-fdiagnostics-format json'\n"
         ),
         stderr="5 errors generated.\n",
     )
@@ -291,6 +312,7 @@ def test_probe_reads_what_clang_tidy_rejects(monkeypatch):
             "-mlong-calls",
             "-mtune=foo",
             "-std=c++99",
+            "-fdiagnostics-format=json",
         },
         True,
     )
@@ -428,11 +450,31 @@ def test_real_clang_tidy_accepts_a_gcc_database(repo):
     assert (retval, output) == (0, "")
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        "-Wfatal-errors -fmodules-ts -fdeps-format=p1689r5",
+        "--param max-inline-insns-single=500 -fno-gnu-unique",
+        "-fno-gnu-unique --param max-inline-insns-single=500",
+        "-finline-limit=1000",
+        "-std=gnu++99999",
+    ],
+)
+def test_real_clang_tidy_accepts_gcc_options(repo, options):
+    (repo / "main.cpp").write_text("int main() { return 0; }\n")
+    (repo / ".clang-tidy").write_text("Checks: 'bugprone-*'\n")
+    write_db(repo, f"g++ {options} -c ../main.cpp")
+    assert run_clang_tidy(["main.cpp"]) == (0, "")
+
+
 def test_real_clang_tidy_accepts_an_msvc_database(repo):
     """Ordinary MSVC options do not fail a clean file."""
     (repo / "main.cpp").write_text("int main() { return 0; }\n")
     (repo / ".clang-tidy").write_text("Checks: 'bugprone-*'\n")
-    write_db(repo, "cl.exe /nologo /TP /EHsc /W4 /WX /MP /Fomain.obj /c ../main.cpp")
+    write_db(
+        repo,
+        "cl.exe /nologo /TP /EHsc /W4 /WX /MP /analyze:external- /Fomain.obj /c ../main.cpp",
+    )
     retval, output = run_clang_tidy(["main.cpp"])
     assert (retval, output) == (0, "")
 

@@ -49,8 +49,9 @@ LAUNCHERS = {"ccache", "sccache", "distcc"}
 # A compiler named after its target, such as arm-none-eabi-g++.
 CROSS_COMPILER = re.compile(r"^.+-(?:gcc|g\+\+|cc|c\+\+|clang|clang\+\+)(?:-[\d.]+)?$")
 CL = {"cl", "clang-cl"}
-# /WX and the options that write or read a precompiled header.
-CL_UNWANTED = re.compile(r"[/-](?:Y[uc]|Fp|WX$)")
+# /WX, the options that write or read a precompiled header, and /analyze, which
+# clang takes for a file name.
+CL_UNWANTED = re.compile(r"[/-](?:Y[uc]|Fp|WX$|analyze)")
 # The compiler's own headers, such as arm_neon.h; clang-tidy brings its own.
 BUILTIN_HEADERS = re.compile(
     r"/(?:gcc[^/]*/[^/]+/[^/]+/include(?:-fixed)?|clang/[^/]+/include)$"
@@ -61,19 +62,27 @@ HEADER_OPTIONS = ("-m", "--sysroot=", "-nostdinc")
 COMMON_OPTIONS = ("-I", "-D", "-U", "-i", "-o", "-c", "-M", "-x")
 # Options whose next argument is for another program or part of the compiler.
 PASS_ON = {"-Xclang", "-Xpreprocessor", "-Xassembler", "-Xlinker", "-mllvm"}
+# Other options whose value may be the next argument.
+SEPARATE = {"--param", "--sysroot", "-framework", "-L", "-T", "-u", "-z"}
+# Options that hide what the probe looks for. They may be in only a part of the
+# files: -Wfatal-errors stops at the first unknown option, and -w hides warnings.
+HIDING = {"-Wfatal-errors", "-w", "-Qunused-arguments"}
 # Options whose next argument names the target.
 TARGET_OPTIONS = {"-target", "-arch"}
 # Warnings about the command, not the code.
-SILENCE = ["-Qunused-arguments", "-Wno-unknown-warning-option"]
+SILENCE = [
+    "-Qunused-arguments",
+    "-Wno-unknown-warning-option",
+    "-Wno-ignored-optimization-argument",
+]
 SILENCE_GCH = "-Wno-ignored-gch"
 
 UNKNOWN_OPTION = re.compile(
     r"error: (?:unknown argument|unsupported option)[: ]*'([^']+)'"
 )
 PROBLEMS = re.compile(r"^\d+ (?:warning|error)", re.MULTILINE)
-UNKNOWN_VALUE = re.compile(
-    r"error: (?:unsupported argument|invalid value) '([^']*)' (?:to option|in) '([^']+)'"
-)
+UNKNOWN_VALUE = re.compile(r"error: unsupported argument '([^']*)' to option '([^']+)'")
+INVALID_VALUE = re.compile(r"error: invalid value '[^']*' in '([^']+)'")
 
 
 def _unquote(word: str) -> str:
@@ -142,7 +151,11 @@ class _Command:
         """Remove every option in *unwanted*, but not the value of another one."""
         kept: list[tuple[str, str]] = []
         for pair in self.pairs[self.start + 1 :]:
-            if pair[1] not in unwanted or (kept and kept[-1][1] in PASS_ON):
+            # clang names some options without their value, such as '-mabi='.
+            name = pair[1].partition("=")[0] + "="
+            if unwanted.isdisjoint((pair[1], name)) or (
+                kept and kept[-1][1] in PASS_ON
+            ):
                 kept.append(pair)
         self.set_options(kept)
 
@@ -165,7 +178,7 @@ class _Command:
             for i, arg in enumerate(options)
             if arg.startswith("-")
             and not arg.startswith(COMMON_OPTIONS)
-            and arg not in PASS_ON | TARGET_OPTIONS
+            and arg not in PASS_ON | TARGET_OPTIONS | SEPARATE | HIDING
             and not (i > 0 and options[i - 1] in PASS_ON)
         ]
 
@@ -178,16 +191,9 @@ class _Command:
             return {**self.entry, "arguments": words}
         return {**self.entry, "command": " ".join(words)}
 
-    def _is_missing_modmap(self, arg: str) -> bool:
-        return (
-            arg.startswith("@")
-            and arg.endswith(".modmap")
-            and not os.path.exists(os.path.join(self.directory, arg[1:]))
-        )
-
-    def clean(self) -> set[str]:
-        """Drop what no clang-tidy can use; return the missing .modmap files."""
-        missing: set[str] = set()
+    def clean(self) -> dict[str, bool]:
+        """Drop what no clang-tidy can use; return which .modmap files exist."""
+        modmaps: dict[str, bool] = {}
         kept: list[tuple[str, str]] = []
         skip_value = False
         for word, arg in self.pairs[self.start + 1 :]:
@@ -195,10 +201,12 @@ class _Command:
                 skip_value = False
             elif arg == "-include-pch":
                 skip_value = True
-            elif arg == "-Werror" or (self.name in CL and CL_UNWANTED.match(arg)):
+            elif (
+                arg == "-Werror"
+                or (self.name in CL and CL_UNWANTED.match(arg))
+                or self._is_missing_modmap(arg, modmaps)
+            ):
                 pass
-            elif self._is_missing_modmap(arg):
-                missing.add(os.path.join(self.directory, arg[1:]))
             else:
                 if arg.startswith("-Werror="):
                     word, arg = (s.replace("-Werror=", "-W", 1) for s in (word, arg))
@@ -208,7 +216,14 @@ class _Command:
             if kept and kept[-1][1] == "-Xclang":
                 kept.pop()
         self.set_options(kept)
-        return missing
+        return modmaps
+
+    def _is_missing_modmap(self, arg: str, modmaps: dict[str, bool]) -> bool:
+        if not (arg.startswith("@") and arg.endswith(".modmap")):
+            return False
+        path = os.path.join(self.directory, arg[1:])
+        modmaps[path] = os.path.exists(path)
+        return not modmaps[path]
 
 
 def _probe(executable: str, compiler: str, options: list[str]) -> tuple[set[str], bool]:
@@ -249,6 +264,8 @@ def _probe(executable: str, compiler: str, options: list[str]) -> tuple[set[str]
     output = sp.stdout + sp.stderr
     unusable = set(UNKNOWN_OPTION.findall(output))
     unusable |= {option + value for value, option in UNKNOWN_VALUE.findall(output)}
+    # clang writes "-fdiagnostics-format json" for -fdiagnostics-format=json.
+    unusable |= {o.replace(" ", "=", 1) for o in INVALID_VALUE.findall(output)}
     return unusable, bool(PROBLEMS.search(output))
 
 
@@ -311,10 +328,10 @@ def _adapt_compiler(executable: str, commands: list[_Command]) -> set[str]:
 def _adapt(entries: list[dict], executable: str) -> dict:
     """Return the corrected entries (None if all are fine) and what they rely on."""
     commands = [_Command(entry) for entry in entries]
-    missing: set[str] = set()
+    modmaps: dict[str, bool] = {}
     compilers: dict[tuple, list[_Command]] = {}
     for command in commands:
-        missing |= command.clean()
+        modmaps |= command.clean()
         if command.name in CL:
             # clang-tidy warns about ordinary options such as /c and /MP.
             command.prepend(SILENCE[:1])
@@ -328,7 +345,7 @@ def _adapt(entries: list[dict], executable: str) -> dict:
     changed = any(command.changed for command in commands)
     return {
         "entries": [c.to_entry() for c in commands] if changed else None,
-        "missing": sorted(missing),
+        "modmaps": modmaps,
         "folders": sorted(folders),
     }
 
@@ -356,9 +373,9 @@ def _write(path: Path, content) -> None:
 
 def _still_valid(state: dict) -> bool:
     """Return whether the files a copy was made for are as they were."""
-    return not any(map(os.path.exists, state["missing"])) and all(
-        map(os.path.isdir, state["folders"])
-    )
+    return all(
+        os.path.exists(path) == exists for path, exists in state["modmaps"].items()
+    ) and all(map(os.path.isdir, state["folders"]))
 
 
 def _prune(store: Path) -> None:
