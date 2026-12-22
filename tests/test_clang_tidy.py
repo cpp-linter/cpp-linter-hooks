@@ -1286,6 +1286,37 @@ def test_line_filter_reaches_each_parallel_run(monkeypatch, mock_exec):
     ]
 
 
+@pytest.mark.parametrize(
+    "first, second, shown",
+    [
+        ("./a.h", "/x/a.h", 1),
+        ("/x/inc/a.h", "../inc/a.h", 1),
+        ("a.h", "./a.h", 1),
+        ("..\\inc\\a.h", "/x/inc/a.h", 1),
+        ("/x/a.h", "/y/a.h", 2),
+        ("./a.h", "/x/data.h", 2),
+    ],
+)
+def test_header_warning_with_two_spellings_is_shown_once(first, second, shown):
+    text = "{0}:2:26: warning: w [check]\n  2 | code\n{0}:1:1: note: n"
+    results = [(1, text.format(path)) for path in (first, second)]
+    output = clang_tidy._combine_outputs(results)
+    assert output.count("warning: w") == output.count("note: n") == shown
+
+
+@pytest.mark.parametrize(
+    "budget, listed", [(100_000, {"a.cpp", "a.h"}), (1, {"a.cpp"})]
+)
+def test_line_filter_of_one_file_lists_changed_headers(monkeypatch, budget, listed):
+    """A header's warning can depend on the file that includes it."""
+    monkeypatch.setattr(clang_tidy, "COMMAND_LINE_BUDGET", budget)
+    monkeypatch.setattr(clang_tidy.os, "sep", "/")
+    lines = {"a.cpp": [[1, 1]], "a.h": [[3, 3]], "b.cpp": [[2, 2]]}
+    command = clang_tidy._file_command(["clang-tidy"], "a.cpp", lines, ())
+    entries = json.loads(command[1].partition("=")[2])
+    assert {entry["name"] for entry in entries} == listed
+
+
 def test_line_filter_lists_longer_names_first(monkeypatch):
     # clang-tidy uses the first name that ends the reported path, and
     # "data.cpp" ends with "a.cpp".
