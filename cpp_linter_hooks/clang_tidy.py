@@ -60,18 +60,24 @@ SOURCE_FILE_SUFFIXES = {
     ".tpp",
     ".txx",
 }
-# Files that other files include, so their warnings can show up there.
-HEADER_FILE_SUFFIXES = {
-    ".cuh",
-    ".h",
-    ".hh",
-    ".hpp",
-    ".hxx",
-    ".h++",
-    ".inl",
-    ".ipp",
-    ".tpp",
-    ".txx",
+# Files that are compiled themselves. Every other file, such as a .h or .inc,
+# is included by them, so its warnings can show up there.
+COMPILED_FILE_SUFFIXES = {
+    ".c",
+    ".cc",
+    ".ccm",
+    ".cp",
+    ".cpp",
+    ".cppm",
+    ".cxx",
+    ".cxxm",
+    ".c++",
+    ".c++m",
+    ".cu",
+    ".ino",
+    ".ixx",
+    ".m",
+    ".mm",
 }
 COMPILE_COMMANDS_HINT = """\
 Generate compile_commands.json with one of:
@@ -744,8 +750,12 @@ def _same_path(first: str, second: str) -> bool:
     if first == second:
         return True
     for short, long in ((first, second), (second, first)):
+        if os.path.isabs(short):
+            continue
+        if os.path.isfile(short):  # Relative to this folder, so no need to guess.
+            return os.path.abspath(short) == os.path.abspath(long)
         tail = re.sub(r"^(?:\.\.?/)+", "", short)
-        if not os.path.isabs(short) and f"/{long}".endswith(f"/{tail}"):
+        if f"/{long}".endswith(f"/{tail}"):
             return True
     return False
 
@@ -797,7 +807,7 @@ def _file_command(
     budget = COMMAND_LINE_BUDGET - sum(map(_command_line_length, fixed))
     budget -= _command_line_length(_line_filter_option(listed))
     for path, ranges in lines.items():
-        if path == source_file or Path(path).suffix.lower() not in HEADER_FILE_SUFFIXES:
+        if path == source_file or Path(path).suffix.lower() in COMPILED_FILE_SUFFIXES:
             continue
         budget -= _command_line_length(_line_filter_option({path: ranges}))
         if budget < 0:

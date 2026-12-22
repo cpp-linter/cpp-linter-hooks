@@ -23,14 +23,28 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - run: pip install -q . clang-tidy==23.1.6
-      - name: Scenarios
+      - name: Install main and this branch
         shell: bash
-        run: python testing/cache_e2e.py clang-tidy-hook "$RUNNER_TEMP/s"
+        run: |
+          python -m venv "$RUNNER_TEMP/m"; python -m venv "$RUNNER_TEMP/n"
+          b=bin; [ "$RUNNER_OS" = Windows ] && b=Scripts
+          echo "M=$RUNNER_TEMP/m/$b/clang-tidy-hook" >> "$GITHUB_ENV"
+          echo "N=$RUNNER_TEMP/n/$b/clang-tidy-hook" >> "$GITHUB_ENV"
+          curl -sL https://github.com/cpp-linter/cpp-linter-hooks/archive/80e0ed4.tar.gz | tar xz -C "$RUNNER_TEMP"
+          export SETUPTOOLS_SCM_PRETEND_VERSION=1.11.0
+          "$RUNNER_TEMP/m/$b/python" -m pip install -q "$RUNNER_TEMP"/cpp-linter-hooks-80e0ed4*/ clang-tidy==23.1.6
+          "$RUNNER_TEMP/n/$b/python" -m pip install -q . clang-tidy==23.1.6
+      - name: Changed lines against main
+        shell: bash
+        run: |
+          python testing/cache_fuzz_changed.py "$M" "$N" "$N" "$RUNNER_TEMP/c" 1 80 &
+          python testing/cache_fuzz_changed.py "$M" "$N" "$N" "$RUNNER_TEMP/c" 2 80 &
+          wait
+      - name: Scenarios
+        if: always()
+        shell: bash
+        run: python testing/cache_e2e.py "$N" "$RUNNER_TEMP/s"
       - name: Fuzz
         if: always()
         shell: bash
-        run: |
-          python testing/cache_fuzz.py clang-tidy-hook "$RUNNER_TEMP/f" 21 90 &
-          python testing/cache_fuzz.py clang-tidy-hook "$RUNNER_TEMP/f" 22 90 &
-          wait
+        run: python testing/cache_fuzz.py "$N" "$RUNNER_TEMP/f" 21 60
