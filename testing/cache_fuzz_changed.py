@@ -38,7 +38,7 @@ for s in SRC: opts[s]=([],["h1.h","local.inl"]); rs(s)
 cfg(); git("add","-A"); git("commit","-qm","x")
 def run(h,files,extra=()):
     p=subprocess.run([h,"-v",*extra,*files],cwd=d,capture_output=True,text=True)
-    ls=[l.replace(str(d)+"/","") for l in p.stdout.splitlines() if ": warning:" in l or ": error:" in l]
+    ls=[l.replace("\\","/").replace(str(d).replace("\\","/")+"/","") for l in p.stdout.splitlines() if ": warning:" in l or ": error:" in l]
     ls=[os.path.normpath(l.split(":",1)[0])+":"+l.split(":",1)[1] for l in ls]
     hit=[l for l in p.stderr.splitlines() if "reused for" in l]
     return p.returncode,set(ls),len(ls)-len(set(ls)),int(hit[0].split("for ")[1].split()[0]) if hit else 0
