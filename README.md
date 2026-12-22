@@ -291,6 +291,12 @@ problems in your code, so the hook:
 - **fails in CI**, when the `CI` environment variable is set (GitHub Actions, GitLab CI and most CI
   services set it), so a broken setup does not pass unnoticed.
 
+The database can come from any compiler. When it holds something that clang-tidy cannot use, such
+as options only GCC knows, a precompiled header, or the headers of a cross compiler like
+`arm-none-eabi-g++`, the hook gives clang-tidy a corrected copy from `.git/cpp-linter-hooks/`. The
+copy leaves out `-Werror`, so `.clang-tidy` alone decides what is reported. Code that imports
+C++20 modules still needs a build by the same clang version as clang-tidy.
+
 The hook runs clang-tidy anyway when `args` tell it how to compile: `-p`, `--extra-arg`,
 `--extra-arg-before`, or `--` followed by the compiler flags, as in `args: ["--", "-std=c++17"]`.
 
