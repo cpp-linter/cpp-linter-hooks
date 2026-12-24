@@ -56,7 +56,7 @@ def write_db(repo, *commands, **fields):
 def corrected(repo):
     """Return the corrected commands of build/compile_commands.json."""
     assert compile_commands.write_corrected_database("build", str(repo), "tidy")
-    entries = json.loads((repo / "compile_commands.json").read_text())
+    entries = json.loads((repo / "compile_commands.json").read_bytes())
     return [entry["arguments"] for entry in entries]
 
 
@@ -157,6 +157,25 @@ def test_quotes(repo, probe):
         "-c",
         "main.cpp",
     ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a POSIX shell")
+def test_escapes_of_a_posix_shell(repo, probe):
+    # CMake escapes a backtick, and Ninja a dollar sign, inside double quotes.
+    write_db(repo, r"""g++ "-DA=\"\$5\`\"" '-DB="\n"' -DC=\'\  -c main.cpp""")
+    assert corrected(repo)[0][5:] == [
+        '-DA="$5`"',
+        r'-DB="\n"',
+        "-DC=' ",
+        "-c",
+        "main.cpp",
+    ]
+
+
+def test_folder_named_with_an_emoji(repo, probe):
+    write_db(repo, "g++ -I/😀 -c main.cpp")
+    assert corrected(repo)[0][5] == "-I/😀"
+    assert "😀" in (repo / "compile_commands.json").read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif(os.name != "nt", reason="needs Windows paths")

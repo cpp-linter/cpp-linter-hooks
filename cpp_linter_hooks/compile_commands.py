@@ -14,7 +14,6 @@ import functools
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -61,8 +60,18 @@ REJECTED_OPTION = re.compile(
     r"error: (?:unknown argument:?|unsupported option|invalid value '[^']*' in) '([^']+)'"
 )
 
+# One argument of a command, and the parts of it that are escaped or quoted.
+WORD = re.compile(r"""(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'\\]++)+""", re.DOTALL)
+QUOTED = re.compile(r"""\\(.)|'([^']*)'|"((?:\\.|[^"\\])*)\"""", re.DOTALL)
+
 # An option, with its value when that is a separate argument.
 Option = tuple[str, ...]
+
+
+def _unquote(match: re.Match) -> str:
+    """Return an escaped character or a quoted text without its quotes."""
+    escaped, single, double = match.groups(default="")
+    return escaped + single + re.sub(r"\\(.)", r"\1", double, flags=re.DOTALL)
 
 
 def _split(command: str) -> list[str]:
@@ -71,9 +80,8 @@ def _split(command: str) -> list[str]:
         # A backslash is part of a path, unless it is in front of a quote.
         words = re.findall(r'(?:\\"|"(?:\\"|[^"])*"|[^\s"])+', command)
         return [re.sub(r'(\\?)"', lambda m: '"' * len(m[1]), w) for w in words]
-    if any(char in command for char in "\\\"'"):
-        return shlex.split(command)
-    return command.split()
+    # Not shlex: it keeps the backslash of "\$" and "\`", and is much slower.
+    return [QUOTED.sub(_unquote, word) for word in WORD.findall(command)]
 
 
 def _name(program: str) -> str:
@@ -119,7 +127,9 @@ class _Command:
                 or (self.is_msvc and MSVC_UNWANTED.match(arg))
                 or self._is_missing_modmap(arg)
             ):
-                kept.append((*option[:-1], re.sub("^-Werror=", "-W", arg)))
+                if arg.startswith("-Werror="):
+                    arg = "-W" + arg.removeprefix("-Werror=")
+                kept.append((*option[:-1], arg))
         return kept
 
     def _is_missing_modmap(self, arg: str) -> bool:
@@ -237,7 +247,9 @@ def write_corrected_database(folder: str, copy: str, executable: str) -> bool:
     try:
         entries = json.loads(Path(folder, COMPILE_COMMANDS_JSON).read_bytes())
         entries = _correct(entries, executable)
-        Path(copy, COMPILE_COMMANDS_JSON).write_text(json.dumps(entries))
+        # ASCII would spell an emoji as two escapes, which clang-tidy cannot read.
+        content = json.dumps(entries, ensure_ascii=False)
+        Path(copy, COMPILE_COMMANDS_JSON).write_text(content, encoding="utf-8")
     except (OSError, ValueError, LookupError, TypeError, AttributeError):
         return False
     except subprocess.TimeoutExpired:  # The cross compiler does not answer.

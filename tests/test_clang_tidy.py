@@ -1461,6 +1461,15 @@ def test_pattern_skips_directories_without_a_database(tmp_path, monkeypatch):
     assert find_in_build_folders() == "build-gcc"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_pattern_skips_a_broken_link(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "build-old").mkdir()
+    (tmp_path / "build-old" / "compile_commands.json").symlink_to("gone")
+
+    assert find_in_build_folders() is None
+
+
 def test_no_compile_commands_anywhere(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "build").mkdir()

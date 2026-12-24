@@ -32,6 +32,7 @@ def find_in_build_folders() -> str | None:
             return folder
     for pattern in SEARCH_GLOBS:
         found = glob.glob(f"{pattern}/{COMPILE_COMMANDS_JSON}")
+        found = [path for path in found if os.path.isfile(path)]  # No broken links.
         if found:
             return Path(max(found, key=os.path.getmtime)).parent.as_posix()
     return None
