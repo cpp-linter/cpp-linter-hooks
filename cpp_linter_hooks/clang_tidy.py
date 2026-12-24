@@ -691,6 +691,8 @@ def _combine_outputs(outputs: list[str]) -> str:
 
     Every file that includes a header reports the header's diagnostics.
     """
+    if len(outputs) == 1:
+        return outputs[0].rstrip("\n")
     diagnostics: dict[str, str] = {}
     for output in outputs:
         for text in DIAGNOSTIC_START.split(output):
