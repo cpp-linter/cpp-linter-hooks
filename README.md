@@ -14,6 +14,11 @@ version you pin, on every developer's machine. They also run with
 [AI coding agents](https://cpp-linter.github.io/ai-coding-agents/#on-every-commit) ·
 [Discussions](https://github.com/orgs/cpp-linter/discussions)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/cpp-linter/cpp-linter-hooks/main/docs/images/demo-dark.gif">
+  <img src="https://raw.githubusercontent.com/cpp-linter/cpp-linter-hooks/main/docs/images/demo-light.gif" alt="git commit is stopped because the clang-tidy hook finds a use after move; after the fix, the commit passes">
+</picture>
+
 ## Quick start
 
 Add this configuration to your `.pre-commit-config.yaml` file:
