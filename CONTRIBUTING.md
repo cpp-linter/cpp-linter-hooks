@@ -14,22 +14,6 @@ source .venv/bin/activate
 pre-commit install
 ```
 
-## Code Layout
-
-Each hook is one file in `cpp_linter_hooks/`; read `run_clang_format` or
-`run_clang_tidy` first. The other files are the steps they use:
-
-| File | What it does |
-| --- | --- |
-| `clang_format.py` | The clang-format hook |
-| `clang_tidy.py` | The clang-tidy hook |
-| `tidy_args.py` | Reads the arguments of the clang-tidy hook |
-| `changed_lines.py` | Finds the lines that a commit changes |
-| `compile_db.py` | Finds the compilation database |
-| `compile_commands.py` | Corrects a `compile_commands.json` that clang-tidy cannot read |
-| `tidy_output.py` | Shortens clang-tidy's output and adds hints |
-| `util.py` | Finds or installs the tools |
-
 ## Running Tests
 
 ```bash
