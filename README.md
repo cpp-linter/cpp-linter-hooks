@@ -215,6 +215,8 @@ warnings elsewhere in a file do not block your commit. It reads the changes with
 - With `pre-commit run --from-ref A --to-ref B` and in the `pre-push` stage: the changes between
   the two commits.
 
+Lines that clang-format changed in the same run count as changed too.
+
 The hook passes these lines to clang-tidy's `--line-filter`, so `--fix` applies only the fixes
 for problems reported on those lines (a fix can still touch a nearby line, for example to add a
 closing brace). Compiler errors are always reported. Files with no added lines, such as a pure rename, are

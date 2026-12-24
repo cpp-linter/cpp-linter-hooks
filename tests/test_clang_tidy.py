@@ -1196,10 +1196,7 @@ def test_verbose_says_which_lines_are_checked(monkeypatch, mock_exec, capsys):
 
     run_clang_tidy(["--verbose", "a.cpp"])
 
-    assert (
-        "Reporting only lines changed in git diff --cached; use --all-lines"
-        in capsys.readouterr().err
-    )
+    assert "Reporting only changed lines; use --all-lines" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

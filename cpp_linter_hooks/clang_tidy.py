@@ -13,7 +13,6 @@ from cpp_linter_hooks import compile_db, tidy_output
 from cpp_linter_hooks.changed_lines import (
     LineRanges,
     changed_lines,
-    diff_range,
     normalize,
 )
 from cpp_linter_hooks.compile_commands import write_corrected_database
@@ -246,8 +245,7 @@ def run_clang_tidy(args=None) -> tuple[int, str]:
     if lines is not None:
         if verbose:
             print(
-                "Reporting only lines changed in git diff "
-                f"{' '.join(diff_range())}; use --all-lines for every line",
+                "Reporting only changed lines; use --all-lines for every line",
                 file=sys.stderr,
             )
         lines = {file: ranges for file, ranges in lines.items() if ranges}
