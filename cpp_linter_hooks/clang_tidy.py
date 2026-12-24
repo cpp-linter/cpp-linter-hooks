@@ -177,6 +177,8 @@ def _exec_clang_tidy(command: list[str]) -> tuple[int, str]:
 
 def _processor_cores() -> int:
     """Return how many processor cores the hook may use."""
+    if {"PRE_COMMIT_NO_CONCURRENCY", "PREK_NO_CONCURRENCY"} & os.environ.keys():
+        return 1
     if hasattr(os, "sched_getaffinity"):
         return len(os.sched_getaffinity(0))
     return os.cpu_count() or 1
@@ -201,18 +203,20 @@ def _run_each_file(
     # Every command lists all changed lines, because a warning in a changed
     # header may only show up in a file that includes it.
     line_filter = [] if lines is None else [_line_filter_option(lines)]
-    if fixing or len(source_files) < 2:
+    too_long = len("".join(line_filter)) > LINE_FILTER_LIMIT
+    if len(source_files) < 2 or (fixing and not too_long):
         return [
             _exec_clang_tidy([*command, *line_filter, *source_files, *compiler_args])
         ]
 
     def run(file: str) -> tuple[int, str]:
-        own_filter = line_filter
-        if lines is not None and len(line_filter[0]) > LINE_FILTER_LIMIT:
-            own_filter = [_line_filter_option({file: lines[file]})]
+        own_filter = (
+            [_line_filter_option({file: lines[file]})] if too_long else line_filter
+        )
         return _exec_clang_tidy([*command, *own_filter, file, *compiler_args])
 
-    with ThreadPoolExecutor(jobs) as executor:
+    # With its own filter, each fix changes only the file's own lines.
+    with ThreadPoolExecutor(1 if fixing else jobs) as executor:
         return list(executor.map(run, source_files))
 
 

@@ -388,7 +388,19 @@ def test_fixes_use_one_command(mock_exec, option):
     assert mock_exec.call_args.args[0][-2:] == ["a.cpp", "b.cpp"]
 
 
+NO_CONCURRENCY = ("PRE_COMMIT_NO_CONCURRENCY", "PREK_NO_CONCURRENCY")
+
+
+@pytest.mark.parametrize("variable", NO_CONCURRENCY)
+def test_no_concurrency_of_the_hook_runner(monkeypatch, variable):
+    monkeypatch.setenv(variable, "1")
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0, 1}, raising=False)
+    assert clang_tidy._processor_cores() == 1
+
+
 def test_processor_cores(monkeypatch):
+    for variable in NO_CONCURRENCY:
+        monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0, 1, 2}, raising=False)
     assert clang_tidy._processor_cores() == 3
     monkeypatch.delattr(os, "sched_getaffinity")
@@ -1206,6 +1218,22 @@ def test_line_filter_lists_every_changed_file_that_fits(
 
     line_filter = mock_exec.call_args_list[0].args[0][-2].partition("=")[2]
     assert {entry["name"] for entry in json.loads(line_filter)} == set(listed)
+
+
+def test_fixes_with_a_long_line_filter_run_one_after_another(monkeypatch, mock_exec):
+    monkeypatch.setattr(clang_tidy, "LINE_FILTER_LIMIT", 0)
+    monkeypatch.setattr(
+        clang_tidy, "changed_lines", lambda files: {f: [[1, 2]] for f in files}
+    )
+    with patch.object(
+        clang_tidy, "ThreadPoolExecutor", wraps=clang_tidy.ThreadPoolExecutor
+    ) as executor:
+        run_clang_tidy(["--jobs=4", "--fix", "a.cpp", "b.cpp"])
+
+    executor.assert_called_once_with(1)
+    commands = [call.args[0] for call in mock_exec.call_args_list]
+    assert [command[-1] for command in commands] == ["a.cpp", "b.cpp"]
+    assert "b.cpp" not in commands[0][-2]
 
 
 def test_line_filter_lists_longer_names_first(monkeypatch):
