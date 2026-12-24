@@ -54,9 +54,11 @@ SILENCE = [
 #   unknown argument: '-fgcc-only'
 #   invalid value 'c++99' in '-std=c++99'
 #   unsupported argument 'x' to option '-mtune='
-REJECTED_VALUE = re.compile(r"error: unsupported argument '(.*?)' to option '(.+?)'")
+REJECTED_VALUE = re.compile(
+    r"error: unsupported argument '([^']*)' to option '([^']+)'"
+)
 REJECTED_OPTION = re.compile(
-    r"error: (?:unknown argument|unsupported option|invalid value).*?'(-.+?)'"
+    r"error: (?:unknown argument:?|unsupported option|invalid value '[^']*' in) '([^']+)'"
 )
 
 # An option, with its value when that is a separate argument.

@@ -96,7 +96,7 @@ def repair_checks(args: list[str]) -> tuple[list[str], list[str]]:
                 f'args: ["{fixed}"]'
             )
         # A value such as .clang-tidy, tidy.yaml or config/tidy is a file.
-        if match[1] == "checks" and re.search(r"^\.|/|\.ya?ml$", value):
+        if match[1] == "checks" and re.search(r"(^\.)|/|(\.ya?ml$)", value):
             notes.append(
                 f"Note: {fixed} has no effect: --checks takes check names, not a "
                 "file. clang-tidy already reads the nearest .clang-tidy file for "
