@@ -340,22 +340,9 @@ Three self-contained templates plus quick snippets for other common setups.
       files: ^(src|include)/.*\.(cpp|cc|cxx|h|hpp)$
 ```
 
-For `clang-tidy`, you can also process multiple files in parallel by adding `--jobs`
-or `-j`:
-
-```yaml
-- repo: https://github.com/cpp-linter/cpp-linter-hooks
-  rev: v1.11.1
-  hooks:
-    - id: clang-tidy
-      args: [--jobs=4]
-```
-
-> [!WARNING]
-> When `args` include `--fix`, `-fix`, `-fix-errors` or `--export-fixes`, the hook ignores
-> `--jobs`, and the groups of files that pre-commit runs in parallel take turns, so fixes to a
-> shared header do not collide. Each group still overwrites a shared `--export-fixes` file; add
-> `require_serial: true` to the hook to run it once for all files.
+clang-tidy checks as many files at once as there are processor cores. Add `--jobs=2` to `args` to
+check fewer, for example when memory is short. With `--fix` one clang-tidy command checks all
+files, so that fixes to a shared header do not collide.
 
 With LLVM 21 and older, clang-tidy enables the `clang-analyzer-*` checks by default unless your
 `Checks` start with `-*`, and they take most of its time: in our measurements on

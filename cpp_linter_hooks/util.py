@@ -184,49 +184,30 @@ _INSTALL_LOCK_TIMEOUT = 300
 
 
 @contextlib.contextmanager
-def _process_lock(name: str, timeout: float):
-    """Let one hook process at a time run the body, waiting up to *timeout* seconds.
+def _install_lock():
+    """Let one hook process at a time install tools into this environment.
 
-    pre-commit and prek run the hook on batches of files in parallel. If the
-    lock is not free in time, or the file system does not support locks (some
-    NFS mounts), the body runs unlocked. A negative *timeout* waits forever.
-    filelock is imported here because few runs need it, and importing it takes
-    longer than a whole hook run that finds the tool.
+    pre-commit and prek run the hook on batches of files in parallel. Without
+    the lock, every batch runs ``pip install`` into the same directory at once.
+    If the lock is not free within 5 minutes, or the file system does not support
+    locks (some NFS mounts), the hook runs unlocked, as before. The limit also
+    covers a stale lock file left by a crashed process.
+    filelock is imported here because it is only needed to install, and
+    importing it takes longer than a whole hook run that finds the tool.
     """
     from filelock import FileLock
 
-    lock = FileLock(os.path.join(sys.prefix, f".cpp-linter-hooks-{name}.lock"))
+    lock = FileLock(os.path.join(sys.prefix, ".cpp-linter-hooks-install.lock"))
     try:
-        lock.acquire(timeout=timeout)
+        lock.acquire(timeout=_INSTALL_LOCK_TIMEOUT)
     except (OSError, NotImplementedError) as exc:  # filelock.Timeout is an OSError
-        LOG.warning("Continuing without the %s lock: %s", name, exc)
+        LOG.warning("Installing without a lock: %s", exc)
         lock = None
     try:
         yield
     finally:
         if lock is not None:
             lock.release()
-
-
-def _install_lock():
-    """Let one hook process at a time install tools into this environment.
-
-    Without the lock, every batch runs ``pip install`` into the same directory
-    at once. The time limit also covers a stale lock file left by a crashed
-    process.
-    """
-    return _process_lock("install", _INSTALL_LOCK_TIMEOUT)
-
-
-def fix_lock():
-    """Let one hook process at a time apply clang-tidy fixes.
-
-    Files in different batches can include the same header, and clang-tidy
-    processes that fix it at once overwrite each other's changes and leave
-    broken code. There is no time limit, because clang-tidy can take long and
-    running unlocked would break the header.
-    """
-    return _process_lock("fix", -1)
 
 
 def _install_tool(tool: str, version: str | None) -> str | None:

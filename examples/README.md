@@ -26,7 +26,7 @@ For another directory, point explicitly: `args: [--compile-commands=mydir]`.
 
 ```yaml
       - id: clang-tidy
-        args: [--compile-commands=build, --version=21, --jobs=4]
+        args: [--compile-commands=build, --version=21]
         files: ^src/.*\.cpp$
 ```
 

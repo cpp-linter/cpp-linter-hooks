@@ -7,7 +7,6 @@ import subprocess
 import sys
 from argparse import ArgumentParser, ArgumentTypeError
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from pathlib import Path
 
 from cpp_linter_hooks.changed_lines import (
@@ -19,7 +18,6 @@ from cpp_linter_hooks.changed_lines import (
 from cpp_linter_hooks.compile_db import COMPILE_COMMANDS_JSON, adapt_database
 from cpp_linter_hooks.util import (
     file_argument,
-    fix_lock,
     resolve_install_with_diagnostics,
 )
 
@@ -29,9 +27,9 @@ COMPILE_DB_SEARCH_DIRS = ["build", "out", "cmake-build-debug", "_build", "buildd
 COMPILE_DB_SEARCH_GLOBS = ["cmake-build-*", "build-*", "build/*", "out/build/*"]
 # Files clang-tidy finds by itself in a source file's directory or its parents.
 COMPILATION_DATABASE_FILES = (COMPILE_COMMANDS_JSON, "compile_flags.txt")
-# Windows limits a whole command line to 32,767 characters and Linux limits one
-# argument to 128 KiB. Commands that carry a --line-filter stay below this.
-COMMAND_LINE_BUDGET = 30_000 if os.name == "nt" else 100_000
+# The longest --line-filter. Windows limits a whole command line to 32,767
+# characters, and Linux limits one argument to 128 KiB.
+LINE_FILTER_LIMIT = 20_000 if os.name == "nt" else 100_000
 SOURCE_FILE_SUFFIXES = {
     ".c",
     ".cc",
@@ -95,6 +93,14 @@ NOISE_LINE_PATTERNS = (
     ),
     re.compile(r"^\[\d+/\d+\] Processing file .*\.$"),
 )
+
+# Where a warning or error starts in clang-tidy's output.
+DIAGNOSTIC_START = re.compile(
+    r"^(?=(?:.+:\d+:\d+: )?(?:warning|error): )", re.MULTILINE
+)
+
+# The path of a diagnostic or note.
+DIAGNOSTIC_PATH = re.compile(r"^.+?(?=:\d+:\d+: )", re.MULTILINE)
 
 # Options whose value is a comma-separated list of check globs.
 CHECK_GLOB_OPTIONS = (
@@ -179,8 +185,8 @@ parser.add_argument(
     "-j",
     "--jobs",
     type=_positive_int,
-    default=1,
-    help="Number of clang-tidy processes to run in parallel (default: 1)",
+    default=None,
+    help="Number of files to check at once (default: the number of processor cores)",
 )
 parser.add_argument(
     "-v", "--verbose", action="store_true", help="Enable verbose output"
@@ -480,7 +486,6 @@ def _exec_clang_tidy(command) -> tuple[int, str]:
         if NO_CHECKS_ERROR in output:
             # Keep the error line, not the whole --help text that follows it.
             return 1, NO_CHECKS_ERROR
-        output = _append_guidance(output)
         retval = (
             1 if sp.returncode != 0 or "warning:" in output or "error:" in output else 0
         )
@@ -593,41 +598,6 @@ def _line_filter_option(lines: dict[str, LineRanges]) -> str:
     return "--line-filter=" + json.dumps(entries, separators=(",", ":"))
 
 
-def _command_line_length(arg: str) -> int:
-    """Return about how much of the command line an argument takes.
-
-    Windows quotes an argument with spaces and escapes each double quote.
-    """
-    return len(arg) + arg.count('"') + 3
-
-
-def _line_filter_batches(
-    command_prefix: list[str], source_files: list[str], lines: dict[str, LineRanges]
-) -> list[list[str]]:
-    """Split the files into commands that each carry a --line-filter for them.
-
-    The filter of a large commit can be longer than the operating system
-    allows for one command, so the files are split into several commands.
-    """
-    budget = COMMAND_LINE_BUDGET - sum(map(_command_line_length, command_prefix))
-    batches: list[list[str]] = []
-    batch: list[str] = []
-    used = 0
-    for source_file in source_files:
-        cost = _command_line_length(
-            _line_filter_option({source_file: lines[source_file]})
-        ) + _command_line_length(source_file)
-        if batch and used + cost > budget:
-            batches.append(batch)
-            batch, used = [], 0
-        batch.append(source_file)
-        used += cost
-    batches.append(batch)
-    return [
-        [_line_filter_option({f: lines[f] for f in batch}), *batch] for batch in batches
-    ]
-
-
 def _append_notes(output: str, notes: list[str]) -> str:
     """Append configuration notes after clang-tidy's output."""
     if not notes:
@@ -663,66 +633,76 @@ def _split_source_files(args: list[str]) -> tuple[list[str], list[str]]:
     return args[:split_idx], args[split_idx:]
 
 
-def _combine_outputs(results: list[tuple[int, str]]) -> str:
-    """Join non-empty clang-tidy outputs from multiple executions."""
-    return "\n".join(output.rstrip("\n") for _, output in results if output)
+def _processor_cores() -> int:
+    """Return how many processor cores the hook may use."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
 
 
-def _combine_results(results: list[tuple[int, str]]) -> tuple[int, str]:
-    """Combine the results of several clang-tidy runs into one."""
-    retval = 1 if any(retval != 0 for retval, _ in results) else 0
-    return retval, _combine_outputs(results)
-
-
-def _exec_serial_clang_tidy(
-    command_prefix: list[str],
+def _run_each_file(
+    command: list[str],
     source_files: list[str],
+    compiler_args: list[str],
     lines: dict[str, LineRanges] | None,
-    compiler_args: tuple[str, ...] = (),
-) -> tuple[int, str]:
-    """Run clang-tidy over all source files, in one command when possible.
-
-    *compiler_args* is ``--`` and the compiler arguments after it, which go
-    after the source files.
-    """
-    if lines is None:
-        return _exec_clang_tidy([*command_prefix, *source_files, *compiler_args])
-    # Several commands only for very large commits; they run one after another,
-    # so -fix stays safe.
-    return _combine_results(
-        [
-            _exec_clang_tidy([*command_prefix, *batch, *compiler_args])
-            for batch in _line_filter_batches(
-                [*command_prefix, *compiler_args], source_files, lines
-            )
-        ]
-    )
-
-
-def _exec_parallel_clang_tidy(
-    command_prefix: list[str],
-    source_files: list[str],
     jobs: int,
-    lines: dict[str, LineRanges] | None = None,
-    compiler_args: tuple[str, ...] = (),
-) -> tuple[int, str]:
-    """Run clang-tidy over source files in parallel and combine the results."""
+    fixing: bool,
+) -> list[tuple[int, str]]:
+    """Run clang-tidy once for each file, *jobs* files at a time.
 
-    def run_file(source_file: str) -> tuple[int, str]:
-        """Run clang-tidy for a single source file, with its own line filter."""
-        line_filter = (
-            []
-            if lines is None
-            else [_line_filter_option({source_file: lines[source_file]})]
-        )
-        return _exec_clang_tidy(
-            [*command_prefix, *line_filter, source_file, *compiler_args]
-        )
+    One clang-tidy process for all files would lose warnings: when the files
+    have different .clang-tidy files, it drops those of checks that the last
+    file's configuration does not enable. Only fixes use one process. It applies
+    them at the end, while a fix by an earlier process would move the lines of a
+    header, or collide with one by a process that runs at the same time.
+    """
+    # Every command lists all changed lines, because a warning in a changed
+    # header may only show up in a file that includes it.
+    line_filter = [] if lines is None else [_line_filter_option(lines)]
+    if fixing or len(source_files) < 2:
+        return [
+            _exec_clang_tidy([*command, *line_filter, *source_files, *compiler_args])
+        ]
 
-    with ThreadPoolExecutor(max_workers=min(jobs, len(source_files))) as executor:
-        results = list(executor.map(run_file, source_files))
+    def run(file: str) -> tuple[int, str]:
+        own_filter = line_filter
+        if lines is not None and len(line_filter[0]) > LINE_FILTER_LIMIT:
+            own_filter = [_line_filter_option({file: lines[file]})]
+        return _exec_clang_tidy([*command, *own_filter, file, *compiler_args])
 
-    return _combine_results(results)
+    with ThreadPoolExecutor(jobs) as executor:
+        return list(executor.map(run, source_files))
+
+
+def _spell_paths_alike(diagnostic: str) -> str:
+    """Return a diagnostic with its paths relative to the current folder.
+
+    clang-tidy can call one header "/repo/src/a.h", "/repo/src/x/../a.h" and
+    "../src/a.h", which is relative to a folder of the compilation database.
+    """
+    here = os.getcwd().replace("\\", "/") + "/"
+
+    def spell(match: re.Match) -> str:
+        path = os.path.normpath(match[0]).replace("\\", "/")
+        return re.sub(r"^(\.\./)+", "", path.removeprefix(here))
+
+    return DIAGNOSTIC_PATH.sub(spell, diagnostic)
+
+
+def _combine_outputs(outputs: list[str]) -> str:
+    """Join the outputs of several runs, with each diagnostic once.
+
+    Every file that includes a header reports the header's diagnostics.
+    """
+    if len(outputs) == 1:
+        return outputs[0].rstrip("\n")
+    diagnostics: dict[str, str] = {}
+    for output in outputs:
+        for text in DIAGNOSTIC_START.split(output):
+            text = text.rstrip("\n")
+            if text:
+                diagnostics.setdefault(_spell_paths_alike(text), text)
+    return "\n".join(diagnostics.values())
 
 
 def run_clang_tidy(args=None) -> tuple[int, str]:
@@ -738,10 +718,10 @@ def run_clang_tidy(args=None) -> tuple[int, str]:
     clang_tidy_args, notes = _repair_check_args(clang_tidy_args)
     # clang-tidy reads everything after "--" as compiler arguments, so the
     # source files and the hook's own options go before it.
-    compiler_args: tuple[str, ...] = ()
+    compiler_args: list[str] = []
     if "--" in clang_tidy_args:
         split_idx = clang_tidy_args.index("--")
-        compiler_args = tuple(clang_tidy_args[split_idx:])
+        compiler_args = clang_tidy_args[split_idx:]
         clang_tidy_args = clang_tidy_args[:split_idx]
 
     lines = None
@@ -812,35 +792,25 @@ def run_clang_tidy(args=None) -> tuple[int, str]:
     if hook_args.fix and not names & {"fix", "fix-errors", "fix-notes"}:
         clang_tidy_args.append("-fix")
 
-    # Parallel execution is unsafe when arguments include flags that write to a
-    # shared output path (e.g., --export-fixes fixes.yaml) or that apply in-place
-    # fixes (-fix, -fix-errors, -fix-notes), since multiple clang-tidy processes
-    # may attempt to modify the same header file concurrently. pre-commit also runs
-    # several hook processes at once, so those take turns (fix_lock).
-    unsafe_parallel = hook_args.fix or bool(names & FIX_NAMES)
-
-    if hook_args.jobs > 1 and len(source_files) > 1 and not unsafe_parallel:
-        retval, output = _exec_parallel_clang_tidy(
-            [executable] + clang_tidy_args,
-            source_files,
-            hook_args.jobs,
-            lines,
-            compiler_args,
-        )
-    else:
-        with fix_lock() if unsafe_parallel else nullcontext():
-            retval, output = _exec_serial_clang_tidy(
-                [executable] + clang_tidy_args, source_files, lines, compiler_args
-            )
-
+    results = _run_each_file(
+        [executable, *clang_tidy_args],
+        source_files,
+        compiler_args,
+        lines,
+        hook_args.jobs or _processor_cores(),
+        fixing=hook_args.fix or bool(names & FIX_NAMES),
+    )
+    retval = max(result for result, _ in results)
+    outputs = [output for _, output in results]
+    if not hook_args.verbose:
+        outputs = [_strip_noise(output) for output in outputs]
+    output = _append_guidance(_combine_outputs(outputs))
     if NO_CHECKS_ERROR in output:
-        # Other runs' warnings stay; the hint explains the error once.
+        # Other files' warnings stay; the hint explains the error once.
         output = "\n".join(
             line for line in output.splitlines() if line != NO_CHECKS_ERROR
         )
         notes.append(NO_CHECKS_HINT)
-    if not hook_args.verbose:
-        output = _strip_noise(output)
     return retval, _append_notes(output, notes)
 
 

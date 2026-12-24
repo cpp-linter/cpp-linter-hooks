@@ -3,7 +3,6 @@ import os
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -323,29 +322,23 @@ def test_invalid_version_returns_supported_versions():
     assert "Supported versions" in output
 
 
-def test_exec_clang_tidy_appends_compile_db_hint():
-    completed = MagicMock(
-        returncode=1,
-        stdout="",
-        stderr="Error while trying to load a compilation database: missing\n",
+def test_run_appends_compile_db_hint_once(mock_exec):
+    mock_exec.return_value = (
+        1,
+        "Error while trying to load a compilation database: missing\n",
     )
-    with patch("cpp_linter_hooks.clang_tidy.subprocess.run", return_value=completed):
-        ret, output = _exec_clang_tidy(["clang-tidy", "-p", "missing", "a.cpp"])
+    ret, output = run_clang_tidy(["-p", "missing", "a.cpp", "b.cpp"])
 
     assert ret == 1
+    assert output.count("Generate compile_commands.json with one of") == 1
     assert "Error while trying to load a compilation database" in output
     assert "cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON" in output
     assert "meson setup builddir" in output
 
 
-def test_exec_clang_tidy_appends_msvc_hint():
-    completed = MagicMock(
-        returncode=1,
-        stdout="",
-        stderr="fatal error: 'vcruntime.h' file not found\n",
-    )
-    with patch("cpp_linter_hooks.clang_tidy.subprocess.run", return_value=completed):
-        ret, output = _exec_clang_tidy(["clang-tidy", "a.cpp"])
+def test_run_appends_msvc_hint(mock_exec):
+    mock_exec.return_value = (1, "fatal error: 'vcruntime.h' file not found\n")
+    ret, output = run_clang_tidy(["a.cpp"])
 
     assert ret == 1
     assert "Windows/MSVC clang-tidy hints" in output
@@ -369,21 +362,37 @@ def test_no_verbose_no_extra_stderr(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().err == ""
 
 
-def test_jobs_one_keeps_single_invocation():
-    with (
-        patch(
-            "cpp_linter_hooks.clang_tidy._exec_clang_tidy", return_value=(0, "")
-        ) as mock_exec,
-        patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
-        ),
-    ):
-        run_clang_tidy(["--jobs=1", "-p", "./build", "a.cpp", "b.cpp"])
+@pytest.mark.parametrize(("args", "jobs"), [([], 8), (["--jobs=2"], 2)])
+def test_each_file_has_its_own_command(monkeypatch, mock_exec, args, jobs):
+    monkeypatch.setattr(clang_tidy, "_processor_cores", lambda: 8)
+    with patch(
+        "cpp_linter_hooks.clang_tidy.ThreadPoolExecutor",
+        wraps=clang_tidy.ThreadPoolExecutor,
+    ) as executor:
+        run_clang_tidy([*args, "-p", "./build", "a.cpp", "b.cpp"])
 
-    mock_exec.assert_called_once_with(
-        ["clang-tidy", "-quiet", "-p", "./build", "a.cpp", "b.cpp"]
-    )
+    executor.assert_called_once_with(jobs)
+    commands = [call.args[0] for call in mock_exec.call_args_list]
+    assert sorted(command[-1] for command in commands) == ["a.cpp", "b.cpp"]
+    assert all("-quiet" in command and "./build" in command for command in commands)
+
+
+@pytest.mark.parametrize(
+    "option", ["--fix", "-fix-errors", "--fix-notes", "--export-fixes=fixes.yaml"]
+)
+def test_fixes_use_one_command(mock_exec, option):
+    run_clang_tidy(["--jobs=4", option, "-p", "./build", "a.cpp", "b.cpp"])
+
+    mock_exec.assert_called_once()
+    assert mock_exec.call_args.args[0][-2:] == ["a.cpp", "b.cpp"]
+
+
+def test_processor_cores(monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0, 1, 2}, raising=False)
+    assert clang_tidy._processor_cores() == 3
+    monkeypatch.delattr(os, "sched_getaffinity")
+    monkeypatch.setattr(os, "cpu_count", lambda: 5)
+    assert clang_tidy._processor_cores() == 5
 
 
 def test_jobs_parallelizes_source_files_and_preserves_output_order():
@@ -495,74 +504,6 @@ def test_fix_flag_appends_fix_to_command():
     mock_exec.assert_called_once()
     cmd = mock_exec.call_args[0][0]
     assert "-fix" in cmd
-
-
-def test_fix_flag_forces_serial_execution():
-    with (
-        patch(
-            "cpp_linter_hooks.clang_tidy._exec_clang_tidy", return_value=(0, "")
-        ) as mock_exec,
-        patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
-        ),
-    ):
-        run_clang_tidy(["--fix", "--jobs=4", "-p", "./build", "a.cpp", "b.cpp"])
-
-    mock_exec.assert_called_once()
-    cmd = mock_exec.call_args[0][0]
-    assert "-fix" in cmd
-    assert "a.cpp" in cmd
-    assert "b.cpp" in cmd
-
-
-def test_fix_errors_in_args_forces_serial_execution():
-    with (
-        patch(
-            "cpp_linter_hooks.clang_tidy._exec_clang_tidy", return_value=(0, "")
-        ) as mock_exec,
-        patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
-        ),
-    ):
-        run_clang_tidy(["--jobs=4", "-p", "./build", "-fix-errors", "a.cpp", "b.cpp"])
-
-    mock_exec.assert_called_once()
-    cmd = mock_exec.call_args[0][0]
-    assert "-fix-errors" in cmd
-    assert "a.cpp" in cmd
-    assert "b.cpp" in cmd
-
-
-@pytest.mark.parametrize(
-    ("args", "locks"), [(["--fix"], 1), (["-fix-errors"], 1), ([], 0)]
-)
-def test_fixes_run_under_the_fix_lock(args, locks):
-    """Hook processes that pre-commit runs in parallel take turns to apply fixes."""
-    events = []
-
-    @contextmanager
-    def lock():
-        events.append("lock")
-        yield
-        events.append("unlock")
-
-    def run(command):
-        events.append("run")
-        return 0, ""
-
-    with (
-        patch("cpp_linter_hooks.clang_tidy.fix_lock", lock),
-        patch("cpp_linter_hooks.clang_tidy._exec_clang_tidy", run),
-        patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
-        ),
-    ):
-        run_clang_tidy([*args, "-p", "./build", "a.cpp"])
-
-    assert events == ["lock"] * locks + ["run"] + ["unlock"] * locks
 
 
 # --- offline tests: tool resolution and clang-tidy processes are mocked ---
@@ -744,9 +685,32 @@ def test_split_source_files(args, expected):
 
 
 def test_combine_outputs_skips_empty_results():
-    results = [(0, "a.cpp: ok\n"), (0, ""), (1, "b.cpp:1:1: warning: x\n\n")]
+    outputs = ["a.cpp: ok\n", "", "b.cpp:1:1: warning: x\n\n"]
 
-    assert _combine_outputs(results) == "a.cpp: ok\nb.cpp:1:1: warning: x"
+    assert _combine_outputs(outputs) == "a.cpp: ok\nb.cpp:1:1: warning: x"
+
+
+@pytest.mark.parametrize(
+    ("path", "shown"),
+    [
+        ("{here}/src/a.h", 1),
+        ("{here}/src/x/../a.h", 1),
+        ("../src/a.h", 1),
+        ("./src/a.h", 1),
+        ("{here}/other/a.h", 2),
+        ("{here}/.src/a.h", 2),
+    ],
+)
+def test_combine_outputs_shows_a_header_warning_once(path, shown):
+    header = "{0}:1:1: warning: x\n    1 | int i;\n{0}:2:1: note: y\n"
+    first = header.format("src/a.h") + "a.cpp:1:1: warning: x\n"
+    second = header.format(path.format(here=os.getcwd())) + "b.cpp:1:1: warning: x\n"
+
+    output = _combine_outputs([first, second])
+
+    assert output.startswith(first.rstrip())
+    assert output.count("note: y") == shown
+    assert output.count("warning: x") == shown + 2
 
 
 def test_hook_options_are_not_passed_to_clang_tidy(mock_resolve, mock_exec, capsys):
@@ -803,22 +767,6 @@ def test_jobs_with_export_fixes_equals_form_forces_serial_execution(mock_exec):
     )
 
 
-def test_fix_flag_is_inserted_before_source_files(mock_exec):
-    run_clang_tidy(["--fix", "-p", "./build", "a.cpp", "b.cpp"])
-
-    mock_exec.assert_called_once_with(
-        ["clang-tidy", "-quiet", "-p", "./build", "-fix", "a.cpp", "b.cpp"]
-    )
-
-
-def test_jobs_with_fix_notes_forces_serial_execution(mock_exec):
-    run_clang_tidy(["--jobs=4", "-p", "./build", "--fix-notes", "a.cpp", "b.cpp"])
-
-    mock_exec.assert_called_once_with(
-        ["clang-tidy", "-quiet", "-p", "./build", "--fix-notes", "a.cpp", "b.cpp"]
-    )
-
-
 def test_file_named_like_an_option_is_not_read_as_one(tmp_path, monkeypatch, mock_exec):
     # A file named --load=plugin.cpp would make clang-tidy load a plugin.
     monkeypatch.chdir(tmp_path)
@@ -826,9 +774,8 @@ def test_file_named_like_an_option_is_not_read_as_one(tmp_path, monkeypatch, moc
 
     run_clang_tidy(["--all-lines", "-p", "./build", "--load=plugin.cpp", "a.cpp"])
 
-    mock_exec.assert_called_once_with(
-        ["clang-tidy", "-quiet", "-p", "./build", "./--load=plugin.cpp", "a.cpp"]
-    )
+    files = {call.args[0][-1] for call in mock_exec.call_args_list}
+    assert files == {"./--load=plugin.cpp", "a.cpp"}
 
 
 @pytest.mark.parametrize("existing", ["-fix", "-fix-errors"])
@@ -1041,7 +988,7 @@ def test_run_strips_noise_unless_verbose(mock_resolve):
         )
         assert run_clang_tidy(["--verbose", "--no-compile-commands", "a.cpp"]) == (
             1,
-            raw,
+            raw.rstrip("\n"),
         )
 
 
@@ -1260,30 +1207,22 @@ def test_verbose_says_which_lines_are_checked(monkeypatch, mock_exec, capsys):
     )
 
 
-def test_line_filter_reaches_each_parallel_run(monkeypatch, mock_exec):
+@pytest.mark.parametrize(
+    ("limit", "listed"), [(1000, ["a.h", "a.cpp"]), (0, ["a.cpp"])]
+)
+def test_line_filter_lists_every_changed_file_that_fits(
+    monkeypatch, mock_exec, limit, listed
+):
+    """A warning in a header may only show up in a file that includes it."""
+    monkeypatch.setattr(clang_tidy, "LINE_FILTER_LIMIT", limit)
     monkeypatch.setattr(
-        clang_tidy,
-        "changed_lines",
-        lambda files: {"a.cpp": [[1, 1]], "b.cpp": [[2, 2]]},
+        clang_tidy, "changed_lines", lambda files: {f: [[1, 2]] for f in files}
     )
 
-    run_clang_tidy(["--jobs=2", "a.cpp", "b.cpp"])
+    run_clang_tidy(["--jobs=1", "a.cpp", "a.h"])
 
-    commands = sorted(call.args[0] for call in mock_exec.call_args_list)
-    assert commands == [
-        [
-            "clang-tidy",
-            "-quiet",
-            '--line-filter=[{"name":"a.cpp","lines":[[1,1]]}]',
-            "a.cpp",
-        ],
-        [
-            "clang-tidy",
-            "-quiet",
-            '--line-filter=[{"name":"b.cpp","lines":[[2,2]]}]',
-            "b.cpp",
-        ],
-    ]
+    line_filter = mock_exec.call_args_list[0].args[0][-2].partition("=")[2]
+    assert {entry["name"] for entry in json.loads(line_filter)} == set(listed)
 
 
 def test_line_filter_lists_longer_names_first(monkeypatch):
@@ -1297,39 +1236,6 @@ def test_line_filter_lists_longer_names_first(monkeypatch):
         '--line-filter=[{"name":"data.cpp","lines":[[1,1]]},'
         '{"name":"a.cpp","lines":[[5,5]]}]'
     )
-
-
-def test_large_commit_is_split_into_short_commands(monkeypatch, mock_exec):
-    files = [f"src/module/file_{i}.cpp" for i in range(40)]
-    monkeypatch.setattr(clang_tidy, "COMMAND_LINE_BUDGET", 1000)
-    monkeypatch.setattr(
-        clang_tidy, "changed_lines", lambda paths: {f: [[1, 2]] for f in paths}
-    )
-
-    run_clang_tidy(files)
-
-    commands = [call.args[0] for call in mock_exec.call_args_list]
-    assert len(commands) > 1
-    assert [f for command in commands for f in command[3:]] == files
-    for command in commands:
-        assert sum(len(arg) + arg.count('"') + 3 for arg in command) <= 1000
-        assert command[:2] == ["clang-tidy", "-quiet"]
-        names = {entry["name"] for entry in json.loads(command[2].split("=", 1)[1])}
-        assert {f.replace("/", os.sep) for f in command[3:]} <= names
-
-
-def test_split_commands_combine_their_results(monkeypatch, mock_exec):
-    monkeypatch.setattr(clang_tidy, "COMMAND_LINE_BUDGET", 0)
-    monkeypatch.setattr(
-        clang_tidy, "changed_lines", lambda paths: {f: [[1, 1]] for f in paths}
-    )
-    mock_exec.side_effect = [(0, ""), (1, "b.cpp:1:1: warning: x")]
-
-    ret, output = run_clang_tidy(["a.cpp", "b.cpp"])
-
-    assert mock_exec.call_count == 2
-    assert ret == 1
-    assert output == "b.cpp:1:1: warning: x"
 
 
 def test_command_that_cannot_start_fails_the_hook():
@@ -1693,19 +1599,19 @@ def test_objective_c_files_are_checked_on_changed_lines(monkeypatch, mock_exec):
 
     run_clang_tidy(["-p", "./build", "a.cpp", "x.m", "b.cpp"])
 
-    command = mock_exec.call_args.args[0]
-    assert command[-3:] == ["a.cpp", "x.m", "b.cpp"]
-    names = {entry["name"] for entry in json.loads(command[-4].split("=", 1)[1])}
+    commands = [call.args[0] for call in mock_exec.call_args_list]
+    assert {command[-1] for command in commands} == {"a.cpp", "x.m", "b.cpp"}
+    names = {entry["name"] for entry in json.loads(commands[0][-2].split("=", 1)[1])}
     assert names == {"a.cpp", "x.m", "b.cpp"}
 
 
 def test_source_files_go_before_compiler_arguments(tmp_path, monkeypatch, mock_exec):
     # pre-commit appends the files after args: ["--", "-std=c++17"].
     monkeypatch.chdir(tmp_path)
-    run_clang_tidy(["--fix", "--all-lines", "--", "-std=c++17", "a.cpp", "b.cpp"])
+    run_clang_tidy(["--fix", "--all-lines", "--", "-std=c++17", "a.cpp"])
 
     mock_exec.assert_called_once_with(
-        ["clang-tidy", "-quiet", "-fix", "a.cpp", "b.cpp", "--", "-std=c++17"]
+        ["clang-tidy", "-quiet", "-fix", "a.cpp", "--", "-std=c++17"]
     )
 
 
@@ -1716,15 +1622,11 @@ def test_source_files_go_before_compiler_arguments_in_every_command(
     monkeypatch.setattr(
         clang_tidy, "changed_lines", lambda paths: {f: [[1, 1]] for f in paths}
     )
-    monkeypatch.setattr(clang_tidy, "COMMAND_LINE_BUDGET", 0)
 
     run_clang_tidy(["--", "-std=c++17", "a.cpp", "b.cpp"])
-    run_clang_tidy(["--jobs=2", "--", "-std=c++17", "a.cpp", "b.cpp"])
 
     commands = [call.args[0] for call in mock_exec.call_args_list]
-    assert len(commands) == 4
-    for run in (commands[:2], commands[2:]):
-        assert sorted(command[-3] for command in run) == ["a.cpp", "b.cpp"]
+    assert sorted(command[-3] for command in commands) == ["a.cpp", "b.cpp"]
     for command in commands:
         assert command[-4][:14] == "--line-filter="
         assert command[-3] in ("a.cpp", "b.cpp")

@@ -34,5 +34,5 @@ files: \.(c|h|s|S)$
 ## Perf tips
 
 - **Don't lint headers directly with `clang-tidy`** — they're processed when a `.cpp` includes them.  Restrict to `files: ^src/.*\.cpp$`.
-- **Use `--jobs=N` for `clang-tidy`** — start with `N=2`, go up to CPU core count.
+- **Use `--jobs=N` for `clang-tidy` to limit memory use** — by default it checks one file per CPU core at once.
 - **`--dry-run` for `clang-format` in CI** — report the lines that need formatting instead of changing the files.
