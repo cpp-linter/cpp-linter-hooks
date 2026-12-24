@@ -70,11 +70,21 @@ def test_unstaged_changes_in_other_files_are_ignored(repo):
     assert changed_lines(["a.cpp"]) == {"a.cpp": [[2, 2]]}
 
 
-def test_unstaged_changes_mean_every_line_is_checked(repo):
-    """The staged line numbers do not match the file that clang-tidy reads."""
-    edit(repo / "a.cpp", {2: "staged\n"})
+def test_lines_of_a_file_that_an_earlier_hook_changed(repo):
+    """clang-format can move the changed lines before clang-tidy runs."""
+    edit(repo / "a.cpp", {3: "staged 3\n"})
     git(repo, "add", "a.cpp")
-    (repo / "a.cpp").write_text("not staged\n" + (repo / "a.cpp").read_text())
+    edit(repo / "a.cpp", {3: "formatted 3\nformatted 4\n"})
+
+    assert changed_lines(["a.cpp"]) == {"a.cpp": [[3, 4]]}
+
+
+def test_first_commit_that_an_earlier_hook_changed(tmp_path, monkeypatch):
+    git(tmp_path, "init", "-q")
+    (tmp_path / "a.cpp").write_text("int  x;\n")
+    git(tmp_path, "add", "a.cpp")
+    (tmp_path / "a.cpp").write_text("int x;\n")
+    monkeypatch.chdir(tmp_path)
 
     assert changed_lines(["a.cpp"]) is None
 
@@ -154,17 +164,17 @@ def test_pushed_range_from_pre_commit_variables(repo, monkeypatch):
 
 
 def test_pushed_range_with_uncommitted_changes(repo, monkeypatch):
-    """The file on disk is not the pushed version, so its lines differ."""
+    """The lines are those of the file on disk, not of the pushed version."""
     base = git(repo, "rev-parse", "HEAD").strip()
     edit(repo / "a.cpp", {5: "pushed 5\n"})
     git(repo, "commit", "-q", "-am", "second")
     head = git(repo, "rev-parse", "HEAD").strip()
-    edit(repo / "a.cpp", {1: "staged, not pushed\n"})
+    edit(repo / "a.cpp", {1: "not pushed\nnot pushed\n"})
     git(repo, "add", "a.cpp")
     monkeypatch.setenv("PRE_COMMIT_FROM_REF", base)
     monkeypatch.setenv("PRE_COMMIT_TO_REF", head)
 
-    assert changed_lines(["a.cpp"]) is None
+    assert changed_lines(["a.cpp"]) == {"a.cpp": [[1, 2], [6, 6]]}
 
 
 def test_outside_a_git_repository(tmp_path, monkeypatch):
