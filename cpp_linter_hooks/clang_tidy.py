@@ -646,29 +646,32 @@ def _run_each_file(
     compiler_args: list[str],
     lines: dict[str, LineRanges] | None,
     jobs: int,
+    fixing: bool,
 ) -> list[tuple[int, str]]:
     """Run clang-tidy once for each file, *jobs* files at a time.
 
     One clang-tidy process for all files would lose warnings: when the files
     have different .clang-tidy files, it drops those of checks that the last
-    file's configuration does not enable.
+    file's configuration does not enable. Only fixes use one process. It applies
+    them at the end, while a fix by an earlier process would move the lines of a
+    header, or collide with one by a process that runs at the same time.
     """
     # Every command lists all changed lines, because a warning in a changed
     # header may only show up in a file that includes it.
     line_filter = [] if lines is None else [_line_filter_option(lines)]
+    if fixing or len(source_files) < 2:
+        return [
+            _exec_clang_tidy([*command, *line_filter, *source_files, *compiler_args])
+        ]
 
-    def run(files: list[str]) -> tuple[int, str]:
+    def run(file: str) -> tuple[int, str]:
         own_filter = line_filter
         if lines is not None and len(line_filter[0]) > LINE_FILTER_LIMIT:
-            own_filter = [_line_filter_option({f: lines[f] for f in files})]
-        return _exec_clang_tidy([*command, *own_filter, *files, *compiler_args])
+            own_filter = [_line_filter_option({file: lines[file]})]
+        return _exec_clang_tidy([*command, *own_filter, file, *compiler_args])
 
-    if len(source_files) < 2 or _has_option(command, "--export-fixes", "-export-fixes"):
-        # Without files, clang-tidy still runs, for example with --list-checks.
-        # With --export-fixes, a second run would overwrite the first one's file.
-        return [run(source_files)]
     with ThreadPoolExecutor(jobs) as executor:
-        return list(executor.map(run, [[f] for f in source_files]))
+        return list(executor.map(run, source_files))
 
 
 def _spell_paths_alike(diagnostic: str) -> str:
@@ -789,12 +792,13 @@ def run_clang_tidy(args=None) -> tuple[int, str]:
     if hook_args.fix and not names & {"fix", "fix-errors", "fix-notes"}:
         clang_tidy_args.append("-fix")
 
-    # Fixes are applied one file after another, because two clang-tidy processes
-    # that fix the same header at once would break it.
-    fixing = hook_args.fix or bool(names & FIX_NAMES)
-    jobs = 1 if fixing else hook_args.jobs or _processor_cores()
     results = _run_each_file(
-        [executable, *clang_tidy_args], source_files, compiler_args, lines, jobs
+        [executable, *clang_tidy_args],
+        source_files,
+        compiler_args,
+        lines,
+        hook_args.jobs or _processor_cores(),
+        fixing=hook_args.fix or bool(names & FIX_NAMES),
     )
     retval = max(result for result, _ in results)
     outputs = [output for _, output in results]

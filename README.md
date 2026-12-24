@@ -341,8 +341,8 @@ Three self-contained templates plus quick snippets for other common setups.
 ```
 
 clang-tidy checks as many files at once as there are processor cores. Add `--jobs=2` to `args` to
-check fewer, for example when memory is short. With `--fix` it checks one file after another, so
-that fixes to a shared header do not collide.
+check fewer, for example when memory is short. With `--fix` one clang-tidy command checks all
+files, so that fixes to a shared header do not collide.
 
 With LLVM 21 and older, clang-tidy enables the `clang-analyzer-*` checks by default unless your
 `Checks` start with `-*`, and they take most of its time: in our measurements on

@@ -362,16 +362,7 @@ def test_no_verbose_no_extra_stderr(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().err == ""
 
 
-@pytest.mark.parametrize(
-    ("args", "jobs"),
-    [
-        ([], 8),
-        (["--jobs=2"], 2),
-        (["--fix"], 1),
-        (["--jobs=4", "-fix-errors"], 1),
-        (["--jobs=4", "--fix-notes"], 1),
-    ],
-)
+@pytest.mark.parametrize(("args", "jobs"), [([], 8), (["--jobs=2"], 2)])
 def test_each_file_has_its_own_command(monkeypatch, mock_exec, args, jobs):
     monkeypatch.setattr(clang_tidy, "_processor_cores", lambda: 8)
     with patch(
@@ -384,6 +375,16 @@ def test_each_file_has_its_own_command(monkeypatch, mock_exec, args, jobs):
     commands = [call.args[0] for call in mock_exec.call_args_list]
     assert sorted(command[-1] for command in commands) == ["a.cpp", "b.cpp"]
     assert all("-quiet" in command and "./build" in command for command in commands)
+
+
+@pytest.mark.parametrize(
+    "option", ["--fix", "-fix-errors", "--fix-notes", "--export-fixes=fixes.yaml"]
+)
+def test_fixes_use_one_command(mock_exec, option):
+    run_clang_tidy(["--jobs=4", option, "-p", "./build", "a.cpp", "b.cpp"])
+
+    mock_exec.assert_called_once()
+    assert mock_exec.call_args.args[0][-2:] == ["a.cpp", "b.cpp"]
 
 
 def test_processor_cores(monkeypatch):
@@ -1217,7 +1218,7 @@ def test_line_filter_lists_every_changed_file_that_fits(
         clang_tidy, "changed_lines", lambda files: {f: [[1, 2]] for f in files}
     )
 
-    run_clang_tidy(["--fix", "a.cpp", "a.h"])
+    run_clang_tidy(["--jobs=1", "a.cpp", "a.h"])
 
     line_filter = mock_exec.call_args_list[0].args[0][-2].partition("=")[2]
     assert {entry["name"] for entry in json.loads(line_filter)} == set(listed)

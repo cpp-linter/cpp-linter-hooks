@@ -25,6 +25,13 @@ def repo(tmp_path, monkeypatch):
 FILES = ["a.cpp", "tests/t.cpp"]
 
 
+def commit():
+    """Commit the staged files, or nothing."""
+    git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com"]
+    options = ["-q", "--no-gpg-sign", "--allow-empty", "-m", "start"]
+    subprocess.run([*git, "commit", *options], check=True)
+
+
 @pytest.mark.parametrize("args", [["--jobs=1"], ["--jobs=2"]])
 def test_no_warning_is_lost(repo, args):
     retval, output = run_clang_tidy([*args, "--no-compile-commands", *FILES])
@@ -32,37 +39,12 @@ def test_no_warning_is_lost(repo, args):
     assert output.count("[modernize-use-nullptr]") == 1
 
 
-def test_fix_is_applied(repo):
-    run_clang_tidy(["--fix", "--no-compile-commands", *FILES])
-    assert (repo / "a.cpp").read_text() == "int *pointer = nullptr;\n"
-
-
-def test_export_fixes_takes_one_command(repo):
-    run_clang_tidy(
-        ["--export-fixes=fixes.yaml", "--no-compile-commands", *reversed(FILES)]
-    )
-    assert "modernize-use-nullptr" in (repo / "fixes.yaml").read_text()
-
-
 @pytest.mark.parametrize("args", [["--jobs=1"], ["--jobs=2"], ["--fix"]])
 def test_header_warning_that_depends_on_the_includer_is_shown(
     repo, real_changed_lines, args
 ):
     """t.cpp defines the macro, so only its run sees the warning in a.h."""
-    identity = ["-c", "user.name=test", "-c", "user.email=test@example.com"]
-    subprocess.run(
-        [
-            "git",
-            *identity,
-            "commit",
-            "-q",
-            "--no-gpg-sign",
-            "--allow-empty",
-            "-m",
-            "start",
-        ],
-        check=True,
-    )
+    commit()
     (repo / "a.h").write_text(
         "#pragma once\n#ifdef CHECKED\ninline double half() { return 1 / 2; }\n#endif\n"
     )
@@ -72,3 +54,29 @@ def test_header_warning_that_depends_on_the_includer_is_shown(
     retval, output = run_clang_tidy([*args, "--no-compile-commands", *files])
     assert retval == 1
     assert output.count("[bugprone-integer-division]") == 1
+
+
+def test_fix_changes_only_changed_lines(repo, real_changed_lines):
+    """The braces move the lines below them, also for b.cpp."""
+    (repo / ".clang-tidy").write_text(
+        "Checks: '-*,modernize-use-nullptr,readability-braces-around-statements'\n"
+        "HeaderFilterRegex: '.*'\n"
+    )
+    header = "#pragma once\ninline int f(int a) {\n%s  return a;\n}\n%s"
+    unchanged = "inline int *a() { return 0; }\ninline int *b() { return 0; }\n"
+    (repo / "a.h").write_text(header % ("", unchanged))
+    subprocess.run(["git", "add", "-A"], check=True)
+    commit()
+    (repo / "a.h").write_text(
+        header
+        % ("  if (a)\n    return 1;\n", unchanged + "inline int *c() { return 0; }\n")
+    )
+    files = ["a.cpp", "b.cpp", "a.h"]
+    for file in files[:2]:
+        (repo / file).write_text('#include "a.h"\n')
+    subprocess.run(["git", "add", "-A"], check=True)
+    # pre-commit adds the files after args.
+    run_clang_tidy(["--fix", "--", "-xc++", *files])
+    fixed = (repo / "a.h").read_text()
+    assert "if (a) {" in fixed
+    assert fixed.endswith(unchanged + "inline int *c() { return nullptr; }\n")
