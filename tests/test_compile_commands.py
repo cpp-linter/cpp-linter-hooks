@@ -85,6 +85,10 @@ def corrected(repo):
             f"clang++ {SILENCE} @other.rsp -c main.cpp",
         ),
         (
+            "clang++ -include defs.modmap -c main.cpp",
+            f"clang++ {SILENCE} -include defs.modmap -c main.cpp",
+        ),
+        (
             "cl.exe /nologo /WX /analyze /Yupch.h /Fppch.pch /FIpch.h /c main.cpp",
             f"cl.exe {SILENCE} /nologo /FIpch.h /c main.cpp",
         ),
@@ -136,6 +140,12 @@ def test_clang_tidy_is_asked_once_for_each_compiler_and_target(repo, probe):
 def test_invalid_database(repo, probe, content):
     (repo / "build" / "compile_commands.json").write_text(content)
     assert not compile_commands.write_corrected_database("build", str(repo), "tidy")
+
+
+def test_copy_that_cannot_be_written(repo, probe):
+    write_db(repo, "g++ -c main.cpp")
+    copy = str(repo / "missing")
+    assert not compile_commands.write_corrected_database("build", copy, "tidy")
 
 
 def test_quotes(repo, probe):
@@ -230,6 +240,17 @@ def test_headers_of_a_cross_compiler(repo, probe, monkeypatch, file, language):
 def test_cross_compiler_that_is_not_installed(repo, probe):
     write_db(repo, "no-such-target-g++ -c a.cpp")
     assert corrected(repo) == [["no-such-target-g++", *SILENCE.split(), "-c", "a.cpp"]]
+
+
+def test_cross_compiler_that_does_not_answer(repo, probe, monkeypatch):
+    def run(command, timeout, **_):
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    compile_commands._cross_headers.cache_clear()
+    monkeypatch.setattr(compile_commands.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(compile_commands.subprocess, "run", run)
+    write_db(repo, "arm-none-eabi-g++ -c a.cpp")
+    assert not compile_commands.write_corrected_database("build", str(repo), "tidy")
 
 
 # --- in the hook ----------------------------------------------------------------

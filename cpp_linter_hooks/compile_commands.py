@@ -124,8 +124,9 @@ class _Command:
 
     def _is_missing_modmap(self, arg: str) -> bool:
         """Return whether arg is an @file.modmap that the build did not write yet."""
-        path = os.path.join(self.entry["directory"], arg[1:])
-        return arg.endswith(".modmap") and not os.path.exists(path)
+        if not (arg.startswith("@") and arg.endswith(".modmap")):
+            return False
+        return not os.path.exists(os.path.join(self.entry["directory"], arg[1:]))
 
     def uncertain_options(self) -> list[str]:
         """Return the options that clang-tidy may reject."""
@@ -199,6 +200,7 @@ def _cross_headers(compiler: str, *options: str) -> list[str]:
         errors="replace",
         check=False,
         env={**os.environ, "LC_ALL": "C"},
+        timeout=30,
     )
     listing = sp.stderr.partition("#include <...> search starts here:")[2]
     listing = listing.partition("End of search list.")[0]
@@ -229,12 +231,15 @@ def _correct(entries: list[dict], executable: str) -> list[dict]:
 def write_corrected_database(folder: str, copy: str, executable: str) -> bool:
     """Write a corrected copy of the database in *folder* to the folder *copy*.
 
-    Returns False for an invalid database; clang-tidy says what is wrong with it.
+    Returns False when that fails, so that clang-tidy uses the original. If the
+    database is invalid, clang-tidy says what is wrong with it.
     """
     try:
         entries = json.loads(Path(folder, COMPILE_COMMANDS_JSON).read_bytes())
         entries = _correct(entries, executable)
+        Path(copy, COMPILE_COMMANDS_JSON).write_text(json.dumps(entries))
     except (OSError, ValueError, LookupError, TypeError, AttributeError):
         return False
-    Path(copy, COMPILE_COMMANDS_JSON).write_text(json.dumps(entries))
+    except subprocess.TimeoutExpired:  # The cross compiler does not answer.
+        return False
     return True
