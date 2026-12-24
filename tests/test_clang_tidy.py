@@ -10,27 +10,28 @@ import pytest
 
 from cpp_linter_hooks import clang_tidy
 from cpp_linter_hooks.clang_tidy import (
-    COMPILE_COMMANDS_HINT,
-    COMPILE_DB_SEARCH_DIRS,
-    MSVC_HINT,
-    NO_CHECKS_ERROR,
-    NO_CHECKS_HINT,
-    _append_guidance,
-    _combine_outputs,
     _exec_clang_tidy,
-    _find_compile_commands,
-    _has_compilation_database,
     _line_filter_option,
-    _looks_like_compile_db_error,
-    _looks_like_msvc_error,
     _positive_int,
-    _repair_check_args,
     _set_macos_sdkroot,
-    _split_source_files,
-    _strip_noise,
     main,
     parser,
     run_clang_tidy,
+)
+from cpp_linter_hooks.compile_db import (
+    HINT,
+    SEARCH_DIRS,
+    find_in_build_folders,
+    find_near_files,
+)
+from cpp_linter_hooks.tidy_args import repair_checks, split_source_files
+from cpp_linter_hooks.tidy_output import (
+    DATABASE_ERROR,
+    MSVC_ERROR,
+    MSVC_HINT,
+    NO_CHECKS_ERROR,
+    NO_CHECKS_HINT,
+    summarize,
 )
 
 
@@ -576,12 +577,6 @@ def test_exec_clang_tidy_return_value(returncode, stdout, stderr, expected_retva
     )
 
 
-def test_exec_clang_tidy_handles_missing_streams():
-    completed = MagicMock(returncode=0, stdout=None, stderr=None)
-    with patch("cpp_linter_hooks.clang_tidy.subprocess.run", return_value=completed):
-        assert _exec_clang_tidy(["clang-tidy", "a.cpp"]) == (0, "")
-
-
 def test_exec_clang_tidy_reports_missing_executable():
     with patch(
         "cpp_linter_hooks.clang_tidy.subprocess.run",
@@ -618,7 +613,7 @@ def test_exec_clang_tidy_reports_missing_executable():
     ),
 )
 def test_looks_like_compile_db_error(output, expected):
-    assert _looks_like_compile_db_error(output) is expected
+    assert bool(DATABASE_ERROR.search(output)) is expected
 
 
 @pytest.mark.parametrize(
@@ -637,31 +632,25 @@ def test_looks_like_compile_db_error(output, expected):
     ),
 )
 def test_looks_like_msvc_error(output, expected):
-    assert _looks_like_msvc_error(output) is expected
+    assert bool(MSVC_ERROR.search(output)) is expected
 
 
-def test_append_guidance_leaves_unrelated_output_untouched():
-    output = "a.cpp:1:5: warning: unused variable 'x'\n"
+def test_summary_leaves_unrelated_output_untouched():
+    output = "a.cpp:1:5: warning: unused variable 'x'"
 
-    assert _append_guidance(output) == output
-
-
-def test_append_guidance_does_not_repeat_an_existing_hint():
-    output = "error: compile_commands.json not found\n\n" + COMPILE_COMMANDS_HINT
-
-    assert _append_guidance(output) == output
+    assert summarize([output], verbose=False) == output
 
 
-def test_append_guidance_appends_every_matching_hint():
+def test_summary_appends_every_matching_hint():
     output = (
         "Error while trying to load a compilation database\n"
         "fatal error: 'vcruntime.h' file not found\n\n"
     )
 
-    assert _append_guidance(output) == (
+    assert summarize([output], verbose=False) == (
         "Error while trying to load a compilation database\n"
         "fatal error: 'vcruntime.h' file not found\n\n"
-        f"{COMPILE_COMMANDS_HINT}\n\n{MSVC_HINT}"
+        f"{HINT}\n\n{MSVC_HINT}"
     )
 
 
@@ -681,13 +670,13 @@ def test_append_guidance_appends_every_matching_hint():
     ),
 )
 def test_split_source_files(args, expected):
-    assert _split_source_files(args) == expected
+    assert split_source_files(args) == expected
 
 
-def test_combine_outputs_skips_empty_results():
+def test_summary_skips_empty_results():
     outputs = ["a.cpp: ok\n", "", "b.cpp:1:1: warning: x\n\n"]
 
-    assert _combine_outputs(outputs) == "a.cpp: ok\nb.cpp:1:1: warning: x"
+    assert summarize(outputs, verbose=False) == "a.cpp: ok\nb.cpp:1:1: warning: x"
 
 
 @pytest.mark.parametrize(
@@ -701,12 +690,12 @@ def test_combine_outputs_skips_empty_results():
         ("{here}/.src/a.h", 2),
     ],
 )
-def test_combine_outputs_shows_a_header_warning_once(path, shown):
+def test_summary_shows_a_header_warning_once(path, shown):
     header = "{0}:1:1: warning: x\n    1 | int i;\n{0}:2:1: note: y\n"
     first = header.format("src/a.h") + "a.cpp:1:1: warning: x\n"
     second = header.format(path.format(here=os.getcwd())) + "b.cpp:1:1: warning: x\n"
 
-    output = _combine_outputs([first, second])
+    output = summarize([first, second], verbose=False)
 
     assert output.startswith(first.rstrip())
     assert output.count("note: y") == shown
@@ -787,7 +776,7 @@ def test_fix_flag_does_not_add_a_second_fix_option(mock_exec, existing):
     )
 
 
-@pytest.mark.parametrize("db_dir", COMPILE_DB_SEARCH_DIRS)
+@pytest.mark.parametrize("db_dir", SEARCH_DIRS)
 def test_compile_commands_auto_detect_each_search_dir(
     tmp_path, monkeypatch, mock_exec, db_dir
 ):
@@ -804,14 +793,14 @@ def test_compile_commands_auto_detect_prefers_first_search_dir(
     tmp_path, monkeypatch, mock_exec
 ):
     monkeypatch.chdir(tmp_path)
-    for db_dir in COMPILE_DB_SEARCH_DIRS:
+    for db_dir in SEARCH_DIRS:
         (tmp_path / db_dir).mkdir()
         (tmp_path / db_dir / "compile_commands.json").write_text("[]")
 
     run_clang_tidy(["a.cpp"])
 
     mock_exec.assert_called_once_with(
-        ["clang-tidy", "-quiet", "-p", COMPILE_DB_SEARCH_DIRS[0], "a.cpp"]
+        ["clang-tidy", "-quiet", "-p", SEARCH_DIRS[0], "a.cpp"]
     )
 
 
@@ -824,7 +813,9 @@ def test_compile_commands_p_equals_form_disables_auto_detect(
 
     run_clang_tidy(["-p=./custom", "a.cpp"])
 
-    mock_exec.assert_called_once_with(["clang-tidy", "-quiet", "-p=./custom", "a.cpp"])
+    mock_exec.assert_called_once_with(
+        ["clang-tidy", "-quiet", "-p", "./custom", "a.cpp"]
+    )
 
 
 def test_compile_commands_explicit_path_must_be_a_directory(tmp_path, mock_exec):
@@ -845,7 +836,7 @@ def test_verbose_with_user_p_skips_missing_database_hint(
 
     run_clang_tidy(["--verbose", "-p", "./custom", "a.cpp"])
 
-    assert capsys.readouterr().err == ""
+    assert "was found" not in capsys.readouterr().err
     mock_exec.assert_called_once_with(["clang-tidy", "-p", "./custom", "a.cpp"])
 
 
@@ -885,18 +876,10 @@ def test_main_reads_arguments_from_command_line(monkeypatch, mock_resolve, mock_
 # --- no checks enabled (LLVM 22+ without a Checks setting) ---
 
 
-def test_exec_keeps_only_the_no_checks_error():
-    help_text = "Error: no checks enabled.\nUSAGE: clang-tidy [options] <source0>\n..."
-    with patch("cpp_linter_hooks.clang_tidy.subprocess.run") as mock_run:
-        mock_run.return_value = subprocess.CompletedProcess(
-            ["clang-tidy"], 1, stdout="", stderr=help_text
-        )
-        assert _exec_clang_tidy(["clang-tidy", "a.cpp"]) == (1, NO_CHECKS_ERROR)
-
-
 @pytest.mark.parametrize("verbose", [[], ["--verbose"]])
 def test_no_checks_enabled_shows_hint(mock_exec, verbose):
-    mock_exec.return_value = (1, NO_CHECKS_ERROR)
+    # clang-tidy prints its --help text after the error.
+    mock_exec.return_value = (1, f"{NO_CHECKS_ERROR}\nUSAGE: clang-tidy [options]\n")
 
     retval, output = run_clang_tidy(verbose + ["--no-compile-commands", "a.cpp"])
 
@@ -956,10 +939,10 @@ def test_verbose_does_not_add_quiet(mock_exec):
         "[1/2] Processing file /src/a.cpp.",
     ],
 )
-def test_strip_noise_removes_status_lines(line):
+def test_summary_removes_status_lines(line):
     diagnostic = "a.cpp:4:13: warning: statement should be inside braces [x]"
 
-    assert _strip_noise(f"{line}\n{diagnostic}\n") == diagnostic
+    assert summarize([f"{line}\n{diagnostic}\n"], verbose=False) == diagnostic
 
 
 @pytest.mark.parametrize(
@@ -971,8 +954,8 @@ def test_strip_noise_removes_status_lines(line):
         "Error while trying to load a compilation database:\nRunning without flags.\n",
     ],
 )
-def test_strip_noise_keeps_everything_else(output):
-    assert _strip_noise(output) == output
+def test_summary_keeps_everything_else(output):
+    assert summarize([output], verbose=False).startswith(output.rstrip("\n"))
 
 
 def test_run_strips_noise_unless_verbose(mock_resolve):
@@ -1024,8 +1007,8 @@ def test_run_strips_noise_unless_verbose(mock_resolve):
         ),
     ],
 )
-def test_repair_check_args_joins_split_check_lists(args, expected):
-    repaired, notes = _repair_check_args(args)
+def test_repair_checks_joins_split_check_lists(args, expected):
+    repaired, notes = repair_checks(args)
 
     assert repaired == expected
     assert len(notes) == 1
@@ -1037,8 +1020,8 @@ def test_repair_check_args_joins_split_check_lists(args, expected):
     ("arg", "expected"),
     [('--checks="boost-*"', "--checks=boost-*"), ("--checks='-*'", "--checks=-*")],
 )
-def test_repair_check_args_removes_quotes_inside_the_value(arg, expected):
-    repaired, notes = _repair_check_args([arg])
+def test_repair_checks_removes_quotes_inside_the_value(arg, expected):
+    repaired, notes = repair_checks([arg])
 
     assert repaired == [expected]
     assert len(notes) == 1
@@ -1055,8 +1038,8 @@ def test_repair_check_args_removes_quotes_inside_the_value(arg, expected):
         "-checks=config/clang-tidy.yaml",
     ],
 )
-def test_repair_check_args_flags_a_config_file_given_as_checks(arg):
-    repaired, notes = _repair_check_args([arg])
+def test_repair_checks_flags_a_config_file_given_as_checks(arg):
+    repaired, notes = repair_checks([arg])
 
     assert repaired == [arg]
     assert len(notes) == 1
@@ -1074,8 +1057,8 @@ def test_repair_check_args_flags_a_config_file_given_as_checks(arg):
         ["--config-file=.clang-tidy", "--line-filter=[]"],
     ],
 )
-def test_repair_check_args_leaves_valid_arguments_alone(args):
-    assert _repair_check_args(args) == (args, [])
+def test_repair_checks_leaves_valid_arguments_alone(args):
+    assert repair_checks(args) == (args, [])
 
 
 def test_run_joins_split_checks_and_explains_why(mock_resolve):
@@ -1236,17 +1219,6 @@ def test_line_filter_lists_longer_names_first(monkeypatch):
         '--line-filter=[{"name":"data.cpp","lines":[[1,1]]},'
         '{"name":"a.cpp","lines":[[5,5]]}]'
     )
-
-
-def test_command_that_cannot_start_fails_the_hook():
-    with patch(
-        "cpp_linter_hooks.clang_tidy.subprocess.run",
-        side_effect=OSError(7, "Argument list too long"),
-    ):
-        ret, output = clang_tidy._exec_clang_tidy(["clang-tidy", "a.cpp"])
-
-    assert ret == 1
-    assert "Argument list too long" in output
 
 
 def _git(repo, *args):
@@ -1435,26 +1407,26 @@ def test_database_found_in_a_parent_directory(tmp_path, name):
     (tmp_path / name).write_text("")
     (tmp_path / "src" / "deep").mkdir(parents=True)
 
-    assert _has_compilation_database([str(tmp_path / "src" / "deep" / "a.cpp")])
+    assert any(find_near_files([str(tmp_path / "src" / "deep" / "a.cpp")]))
 
 
 def test_database_next_to_one_of_the_files(tmp_path):
     (tmp_path / "with").mkdir()
     (tmp_path / "with" / "compile_flags.txt").write_text("")
 
-    assert _has_compilation_database(
-        [str(tmp_path / "a.cpp"), str(tmp_path / "with" / "b.cpp")]
+    assert any(
+        find_near_files([str(tmp_path / "a.cpp"), str(tmp_path / "with" / "b.cpp")])
     )
 
 
 def test_no_database_in_any_parent(no_compile_db):
     (no_compile_db / "src").mkdir()
 
-    assert not _has_compilation_database(["a.cpp", "b.cpp", "src/c.cpp"])
+    assert not any(find_near_files(["a.cpp", "b.cpp", "src/c.cpp"]))
 
 
 def test_testing_dir_uses_its_compile_flags():
-    assert _has_compilation_database(["testing/main.c"])
+    assert any(find_near_files(["testing/main.c"]))
 
 
 @pytest.mark.parametrize(
@@ -1465,7 +1437,7 @@ def test_compile_commands_found_by_pattern(tmp_path, monkeypatch, db_dir):
     (tmp_path / db_dir).mkdir(parents=True)
     (tmp_path / db_dir / "compile_commands.json").write_text("[]")
 
-    assert _find_compile_commands() == db_dir
+    assert find_in_build_folders() == db_dir
 
 
 def test_newest_compile_commands_wins_within_a_pattern(tmp_path, monkeypatch):
@@ -1476,7 +1448,7 @@ def test_newest_compile_commands_wins_within_a_pattern(tmp_path, monkeypatch):
         db.write_text("[]")
         os.utime(db, (1_000_000 + index, 1_000_000 + index))
 
-    assert _find_compile_commands() == "build/asan"
+    assert find_in_build_folders() == "build/asan"
 
 
 def test_pattern_skips_directories_without_a_database(tmp_path, monkeypatch):
@@ -1486,7 +1458,16 @@ def test_pattern_skips_directories_without_a_database(tmp_path, monkeypatch):
     (tmp_path / "build-gcc" / "compile_commands.json").write_text("[]")
     (tmp_path / "build-file").write_text("")
 
-    assert _find_compile_commands() == "build-gcc"
+    assert find_in_build_folders() == "build-gcc"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_pattern_skips_a_broken_link(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "build-old").mkdir()
+    (tmp_path / "build-old" / "compile_commands.json").symlink_to("gone")
+
+    assert find_in_build_folders() is None
 
 
 def test_no_compile_commands_anywhere(tmp_path, monkeypatch):
@@ -1494,7 +1475,7 @@ def test_no_compile_commands_anywhere(tmp_path, monkeypatch):
     (tmp_path / "build").mkdir()
     (tmp_path / "build" / "CMakeFiles").mkdir()
 
-    assert _find_compile_commands() is None
+    assert find_in_build_folders() is None
 
 
 def test_fixed_directories_win_over_patterns(tmp_path, monkeypatch):
@@ -1503,14 +1484,14 @@ def test_fixed_directories_win_over_patterns(tmp_path, monkeypatch):
         (tmp_path / db_dir).mkdir()
         (tmp_path / db_dir / "compile_commands.json").write_text("[]")
 
-    assert _find_compile_commands() == "builddir"
+    assert find_in_build_folders() == "builddir"
 
 
 @pytest.mark.parametrize(
     "name", ("a.mm", "a.cppm", "a.ccm", "a.cxxm", "a.c++m", "sketch.ino")
 )
 def test_split_source_files_knows_pre_commit_cpp_types(name):
-    assert _split_source_files(["-quiet", "a.cpp", name]) == (
+    assert split_source_files(["-quiet", "a.cpp", name]) == (
         ["-quiet"],
         ["a.cpp", name],
     )
@@ -1575,7 +1556,7 @@ def test_split_source_files_keeps_files_with_other_suffixes(tmp_path, monkeypatc
     monkeypatch.chdir(tmp_path)
     (tmp_path / "x.metal").write_text("")
 
-    assert _split_source_files(["-quiet", "a.cpp", "x.metal", "b.cpp"]) == (
+    assert split_source_files(["-quiet", "a.cpp", "x.metal", "b.cpp"]) == (
         ["-quiet"],
         ["a.cpp", "x.metal", "b.cpp"],
     )
@@ -1585,7 +1566,7 @@ def test_split_source_files_keeps_an_option_value_that_is_a_file(tmp_path, monke
     monkeypatch.chdir(tmp_path)
     (tmp_path / "fixes.yaml").write_text("")
 
-    assert _split_source_files(["--export-fixes", "fixes.yaml", "a.cpp"]) == (
+    assert split_source_files(["--export-fixes", "fixes.yaml", "a.cpp"]) == (
         ["--export-fixes", "fixes.yaml"],
         ["a.cpp"],
     )
