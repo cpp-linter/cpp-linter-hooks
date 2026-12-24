@@ -663,12 +663,10 @@ def _run_each_file(
             own_filter = [_line_filter_option({f: lines[f] for f in files})]
         return _exec_clang_tidy([*command, *own_filter, *files, *compiler_args])
 
-    if not source_files or _has_option(command, "--export-fixes", "-export-fixes"):
+    if len(source_files) < 2 or _has_option(command, "--export-fixes", "-export-fixes"):
         # Without files, clang-tidy still runs, for example with --list-checks.
         # With --export-fixes, a second run would overwrite the first one's file.
         return [run(source_files)]
-    if jobs == 1 or len(source_files) == 1:
-        return [run([f]) for f in source_files]
     with ThreadPoolExecutor(jobs) as executor:
         return list(executor.map(run, [[f] for f in source_files]))
 
