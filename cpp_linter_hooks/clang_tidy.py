@@ -2,12 +2,13 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 from argparse import ArgumentParser, ArgumentTypeError
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from pathlib import Path
 
 from cpp_linter_hooks import compile_db, tidy_output
 from cpp_linter_hooks.changed_lines import (
@@ -24,8 +25,8 @@ from cpp_linter_hooks.tidy_args import (
 )
 from cpp_linter_hooks.util import file_argument, resolve_install_with_diagnostics
 
-# The longest --line-filter. Windows limits a whole command line to 32,767
-# characters, and Linux limits one argument to 128 KiB.
+# The longest --line-filter in a command. Windows limits a whole command line to
+# 32,767 characters, and Linux limits one argument to 128 KiB.
 LINE_FILTER_LIMIT = 20_000 if os.name == "nt" else 100_000
 
 
@@ -162,6 +163,17 @@ def _line_filter_option(lines: dict[str, LineRanges]) -> str:
     return "--line-filter=" + json.dumps(entries, separators=(",", ":"))
 
 
+def _write_option(option: str, folder: str) -> str:
+    """Write a long option to a file, and return the argument that reads it."""
+    if os.name == "nt":  # pragma: no cover
+        option = subprocess.list2cmdline([option])
+    else:
+        option = re.sub(r"([\s\\\"'])", r"\\\1", option)
+    path = Path(folder, "option")
+    path.write_text(option)
+    return f"@{path}"
+
+
 def _exec_clang_tidy(command: list[str]) -> tuple[int, str]:
     """Run clang-tidy and return the hook's exit code and clang-tidy's output."""
     try:
@@ -187,7 +199,6 @@ def _run_each_file(
     command: list[str],
     source_files: list[str],
     compiler_args: list[str],
-    lines: dict[str, LineRanges] | None,
     jobs: int,
     fixing: bool,
 ) -> list[tuple[int, str]]:
@@ -199,23 +210,13 @@ def _run_each_file(
     them at the end, while a fix by an earlier process would move the lines of a
     header, or collide with one by a process that runs at the same time.
     """
-    # Every command lists all changed lines, because a warning in a changed
-    # header may only show up in a file that includes it.
-    line_filter = [] if lines is None else [_line_filter_option(lines)]
-    too_long = len("".join(line_filter)) > LINE_FILTER_LIMIT
-    if len(source_files) < 2 or (fixing and not too_long):
-        return [
-            _exec_clang_tidy([*command, *line_filter, *source_files, *compiler_args])
-        ]
+    if fixing or len(source_files) < 2:
+        return [_exec_clang_tidy([*command, *source_files, *compiler_args])]
 
     def run(file: str) -> tuple[int, str]:
-        own_filter = (
-            [_line_filter_option({file: lines[file]})] if too_long else line_filter
-        )
-        return _exec_clang_tidy([*command, *own_filter, file, *compiler_args])
+        return _exec_clang_tidy([*command, file, *compiler_args])
 
-    # With its own filter, each fix changes only the file's own lines.
-    with ThreadPoolExecutor(1 if fixing else jobs) as executor:
+    with ThreadPoolExecutor(jobs) as executor:
         return list(executor.map(run, source_files))
 
 
@@ -286,16 +287,22 @@ def run_clang_tidy(args=None) -> tuple[int, str]:
     if hook_args.fix and not has_option(tidy_args, "fix", "fix-errors", "fix-notes"):
         tidy_args.append("-fix")
     fixing = has_option(tidy_args, "fix", "fix-errors", "fix-notes", "export-fixes")
-    with tempfile.TemporaryDirectory() if database else nullcontext() as copy:
+    with tempfile.TemporaryDirectory() as folder:
         if database:
-            corrected = write_corrected_database(database, copy, executable)
-            command += ["-p", copy if corrected else database]
+            corrected = write_corrected_database(database, folder, executable)
+            command += ["-p", folder if corrected else database]
         command += tidy_args
+        if lines is not None:
+            # Every command lists all changed lines, because a warning in a changed
+            # header may only show up in a file that includes it.
+            line_filter = _line_filter_option(lines)
+            if len(line_filter) > LINE_FILTER_LIMIT:
+                line_filter = _write_option(line_filter, folder)
+            command.append(line_filter)
         results = _run_each_file(
             command,
             source_files,
             compiler_args,
-            lines,
             hook_args.jobs or _processor_cores(),
             fixing,
         )

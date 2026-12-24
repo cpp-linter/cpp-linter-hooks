@@ -393,6 +393,8 @@ NO_CONCURRENCY = ("PRE_COMMIT_NO_CONCURRENCY", "PREK_NO_CONCURRENCY")
 
 @pytest.mark.parametrize("variable", NO_CONCURRENCY)
 def test_no_concurrency_of_the_hook_runner(monkeypatch, variable):
+    for name in NO_CONCURRENCY:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(variable, "1")
     monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0, 1}, raising=False)
     assert clang_tidy._processor_cores() == 1
@@ -1199,14 +1201,8 @@ def test_verbose_says_which_lines_are_checked(monkeypatch, mock_exec, capsys):
     assert "Reporting only changed lines; use --all-lines" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(
-    ("limit", "listed"), [(1000, ["a.h", "a.cpp"]), (0, ["a.cpp"])]
-)
-def test_line_filter_lists_every_changed_file_that_fits(
-    monkeypatch, mock_exec, limit, listed
-):
+def test_every_command_lists_all_changed_lines(monkeypatch, mock_exec):
     """A warning in a header may only show up in a file that includes it."""
-    monkeypatch.setattr(clang_tidy, "LINE_FILTER_LIMIT", limit)
     monkeypatch.setattr(
         clang_tidy, "changed_lines", lambda files: {f: [[1, 2]] for f in files}
     )
@@ -1214,23 +1210,7 @@ def test_line_filter_lists_every_changed_file_that_fits(
     run_clang_tidy(["--jobs=1", "a.cpp", "a.h"])
 
     line_filter = mock_exec.call_args_list[0].args[0][-2].partition("=")[2]
-    assert {entry["name"] for entry in json.loads(line_filter)} == set(listed)
-
-
-def test_fixes_with_a_long_line_filter_run_one_after_another(monkeypatch, mock_exec):
-    monkeypatch.setattr(clang_tidy, "LINE_FILTER_LIMIT", 0)
-    monkeypatch.setattr(
-        clang_tidy, "changed_lines", lambda files: {f: [[1, 2]] for f in files}
-    )
-    with patch.object(
-        clang_tidy, "ThreadPoolExecutor", wraps=clang_tidy.ThreadPoolExecutor
-    ) as executor:
-        run_clang_tidy(["--jobs=4", "--fix", "a.cpp", "b.cpp"])
-
-    executor.assert_called_once_with(1)
-    commands = [call.args[0] for call in mock_exec.call_args_list]
-    assert [command[-1] for command in commands] == ["a.cpp", "b.cpp"]
-    assert "b.cpp" not in commands[0][-2]
+    assert [entry["name"] for entry in json.loads(line_filter)] == ["a.cpp", "a.h"]
 
 
 def test_line_filter_lists_longer_names_first(monkeypatch):
@@ -1313,6 +1293,25 @@ def test_real_tool_reports_every_line_with_all_lines(braces_repo):
     assert "braces.cpp:2:" in output
     assert "braces.cpp:4:" in output
     assert "braces.cpp:6:" in output
+
+
+def test_real_tool_reads_a_long_line_filter_from_a_file(braces_repo, monkeypatch):
+    monkeypatch.setattr(clang_tidy, "LINE_FILTER_LIMIT", 0)
+    folder = braces_repo.parent / "it's a folder"
+    folder.mkdir()
+    source = braces_repo.rename(folder / "bräces.cpp")
+    _git(braces_repo.parent, "add", "-A")
+    _git(braces_repo.parent, "commit", "-q", "-m", "rename")
+    source.write_text(
+        source.read_text() + "int g(int x) { if (x) return 1; return 0; }\n"
+    )
+    _git(braces_repo.parent, "add", "-A")
+
+    ret, output = run_clang_tidy(CHECK_BRACES + [str(Path(folder.name, source.name))])
+
+    assert ret == 1
+    assert output.count("warning: ") == 1
+    assert "int g(int x)" in output
 
 
 def test_real_tool_fixes_only_the_changed_lines(braces_repo):
