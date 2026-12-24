@@ -408,7 +408,11 @@ These organizations run cpp-linter-hooks on their default branch:
 [<img src="https://avatars.githubusercontent.com/u/80915497?s=40&v=4" width="20" height="20" alt=""> Kubewarden](https://github.com/kubewarden) ·
 [<img src="https://avatars.githubusercontent.com/u/68274590?s=40&v=4" width="20" height="20" alt=""> Computational Geography](https://github.com/computationalgeography) ·
 [<img src="https://avatars.githubusercontent.com/u/64467378?s=40&v=4" width="20" height="20" alt=""> IMSY](https://github.com/IMSY-DKFZ) ·
-[<img src="https://avatars.githubusercontent.com/u/123627659?s=40&v=4" width="20" height="20" alt=""> CONVINCE-Project](https://github.com/convince-project)
+[<img src="https://avatars.githubusercontent.com/u/123627659?s=40&v=4" width="20" height="20" alt=""> CONVINCE-Project](https://github.com/convince-project) ·
+[<img src="https://avatars.githubusercontent.com/u/65317172?s=40&v=4" width="20" height="20" alt=""> Simple-XX](https://github.com/Simple-XX) ·
+[<img src="https://avatars.githubusercontent.com/u/51473329?s=40&v=4" width="20" height="20" alt=""> ParkPow](https://github.com/parkpow) ·
+[<img src="https://avatars.githubusercontent.com/u/19286215?s=40&v=4" width="20" height="20" alt=""> Potassco](https://github.com/potassco) ·
+[<img src="https://avatars.githubusercontent.com/u/247245048?s=40&v=4" width="20" height="20" alt=""> Project LLZK](https://github.com/project-llzk)
 
 The [showcase](https://cpp-linter.github.io/showcase/) lists more projects that use cpp-linter tools.
 
