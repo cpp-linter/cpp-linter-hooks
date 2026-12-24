@@ -667,6 +667,8 @@ def _run_each_file(
         # Without files, clang-tidy still runs, for example with --list-checks.
         # With --export-fixes, a second run would overwrite the first one's file.
         return [run(source_files)]
+    if jobs == 1 or len(source_files) == 1:
+        return [run([f]) for f in source_files]
     with ThreadPoolExecutor(jobs) as executor:
         return list(executor.map(run, [[f] for f in source_files]))
 
