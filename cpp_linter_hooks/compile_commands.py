@@ -220,7 +220,10 @@ def _cross_headers(compiler: str, *options: str) -> list[str]:
 
 def _correct(entries: list[dict], executable: str) -> list[dict]:
     """Return the entries with commands that clang-tidy accepts."""
-    commands = [_Command(entry) for entry in entries]
+    # clang-tidy takes the command of a similar file for one without a command.
+    usable = [entry for entry in entries if entry.get("arguments") or entry["command"]]
+    # Without any command the database is invalid, and clang-tidy says so.
+    commands = [_Command(entry) for entry in usable or entries]
     # Run clang-tidy once for all files with the same compiler and target.
     uncertain: dict[tuple[str, ...], dict[str, None]] = {}
     for command in commands:
