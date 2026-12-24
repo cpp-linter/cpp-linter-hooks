@@ -698,6 +698,7 @@ def test_combine_outputs_skips_empty_results():
         ("../src/a.h", 1),
         ("./src/a.h", 1),
         ("{here}/other/a.h", 2),
+        ("{here}/.src/a.h", 2),
     ],
 )
 def test_combine_outputs_shows_a_header_warning_once(path, shown):

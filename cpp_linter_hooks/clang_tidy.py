@@ -684,7 +684,7 @@ def _spell_paths_alike(diagnostic: str) -> str:
 
     def spell(match: re.Match) -> str:
         path = os.path.normpath(match[0]).replace("\\", "/")
-        return path.removeprefix(here).lstrip("./")
+        return re.sub(r"^(\.\./)+", "", path.removeprefix(here))
 
     return DIAGNOSTIC_PATH.sub(spell, diagnostic)
 
