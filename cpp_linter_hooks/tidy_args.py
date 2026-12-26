@@ -8,9 +8,7 @@ SOURCE_FILE = re.compile(
     r"|ino|ipp|inl|ixx|m|mm|tpp|txx)$",
     re.IGNORECASE,
 )
-# Options whose value is a comma-separated list of checks.
-CHECK_OPTION = re.compile(r"--?(checks|warnings-as-errors)=")
-# One item of such a list, such as "bugprone-*", "-modernize-use-auto" or "*",
+# One item of a list of checks, such as "bugprone-*", "-modernize-use-auto" or "*",
 # maybe with a quote from the YAML file.
 CHECK = re.compile(
     r"""['"]?-?(\*[\w.*-]*|(abseil|altera|android|boost|bugprone|cert|clang-analyzer"""
@@ -27,25 +25,22 @@ def has_option(args: list[str], *names: str) -> bool:
 
 
 def split_source_files(args: list[str]) -> tuple[list[str], list[str]]:
-    """Split clang-tidy options from the source files pre-commit appends.
+    """Split clang-tidy options from the source files, which pre-commit adds last.
 
-    Going back from the end, an argument is a source file when it has a C or
-    C++ suffix, or when it is an existing file that does not follow an option,
-    which could take it as its value (``--export-fixes fixes.yaml``). The
-    second case covers suffixes added with ``types_or`` or ``files``.
+    A file whose suffix is not one of C or C++ (see types_or in the pre-commit
+    configuration) counts only when it exists and does not follow an option, which
+    could take it as its value: --export-fixes fixes.yaml
     """
-    split_idx = len(args)
-    while split_idx > 0:
-        arg = args[split_idx - 1]
-        previous = args[split_idx - 2] if split_idx > 1 else ""
-        if arg.startswith("-") and not os.path.isfile(arg):
-            break  # An option, even with a value such as -header-filter=.*\.h
-        if not SOURCE_FILE.search(arg) and (
-            previous.startswith("-") or not os.path.isfile(arg)
-        ):
+    split = len(args)
+    for arg, previous in zip(reversed(args), [*reversed(args[:-1]), ""]):
+        is_file = os.path.isfile(arg)
+        # An option can end like a file: -header-filter=.*\.h
+        if not is_file and (arg.startswith("-") or not SOURCE_FILE.search(arg)):
             break
-        split_idx -= 1
-    return args[:split_idx], args[split_idx:]
+        if previous.startswith("-") and not SOURCE_FILE.search(arg):
+            break
+        split -= 1
+    return args[:split], args[split:]
 
 
 def take_build_path(args: list[str]) -> tuple[str | None, list[str]]:
@@ -61,27 +56,23 @@ def take_build_path(args: list[str]) -> tuple[str | None, list[str]]:
 def repair_checks(args: list[str]) -> tuple[list[str], list[str]]:
     """Fix check lists that YAML mangled in .pre-commit-config.yaml.
 
-    In ``args: [--checks=-*,bugprone-*]`` YAML splits the option at the comma, and
-    clang-tidy would take ``bugprone-*`` for a source file. Quotes inside the value
-    would become part of the check names. Returns the repaired arguments, and notes
-    that tell the user how to fix the configuration.
+    YAML splits args: [--checks=-*,bugprone-*] at the comma, and quotes inside the
+    value would become part of the check names. Returns the repaired arguments, and
+    notes that tell the user how to fix the configuration.
     """
     repaired: list[str] = []
     notes: list[str] = []
     rest = list(args)
     while rest:
-        arg = rest.pop(0)
-        match = CHECK_OPTION.match(arg)
+        arg = joined = rest.pop(0)
+        match = re.match(r"--?(checks|warnings-as-errors)=", arg)
         if match is None:
             repaired.append(arg)
             continue
-        joined = arg
         while rest and CHECK.fullmatch(rest[0]):
             joined += "," + rest.pop(0)
-        option, value = match[0], joined[match.end() :]
-        if len(value) > 1 and value[0] == value[-1] and value[0] in "'\"":
-            value = value[1:-1]
-        fixed = option + value
+        value = re.sub(r"""^(['"])(.*)\1$""", r"\2", joined[match.end() :])
+        fixed = match[0] + value
         repaired.append(fixed)
         if joined != arg:
             notes.append(

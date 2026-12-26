@@ -12,7 +12,6 @@ from cpp_linter_hooks import clang_tidy
 from cpp_linter_hooks.clang_tidy import (
     _exec_clang_tidy,
     _line_filter_option,
-    _positive_int,
     _set_macos_sdkroot,
     main,
     parser,
@@ -20,7 +19,7 @@ from cpp_linter_hooks.clang_tidy import (
 )
 from cpp_linter_hooks.compile_db import (
     HINT,
-    SEARCH_DIRS,
+    SEARCH,
     find_in_build_folders,
     find_near_files,
 )
@@ -96,7 +95,7 @@ def test_run_clang_tidy_invalid(args, expected_retval, tmp_path):
     assert ret == expected_retval
 
 
-# --- compile_commands tests (all mock subprocess.run and find_tool) ---
+# --- compile_commands tests (all mock subprocess.run and resolve_install) ---
 
 _MOCK_RUN = MagicMock(returncode=0, stdout="", stderr="")
 
@@ -563,11 +562,6 @@ def test_jobs_must_be_an_integer(mock_resolve, capsys):
     mock_resolve.assert_not_called()
 
 
-def test_positive_int_accepts_positive_values():
-    assert _positive_int("1") == 1
-    assert _positive_int("16") == 16
-
-
 @pytest.mark.parametrize(
     ("returncode", "stdout", "stderr", "expected_retval"),
     (
@@ -588,7 +582,11 @@ def test_exec_clang_tidy_return_value(returncode, stdout, stderr, expected_retva
 
     assert (ret, output) == (expected_retval, stdout + stderr)
     mock_run.assert_called_once_with(
-        ["clang-tidy", "a.cpp"], capture_output=True, encoding="utf-8", check=False
+        ["clang-tidy", "a.cpp"],
+        capture_output=True,
+        check=False,
+        encoding="utf-8",
+        errors="replace",
     )
 
 
@@ -791,7 +789,7 @@ def test_fix_flag_does_not_add_a_second_fix_option(mock_exec, existing):
     )
 
 
-@pytest.mark.parametrize("db_dir", SEARCH_DIRS)
+@pytest.mark.parametrize("db_dir", SEARCH[:5])
 def test_compile_commands_auto_detect_each_search_dir(
     tmp_path, monkeypatch, mock_exec, db_dir
 ):
@@ -808,14 +806,14 @@ def test_compile_commands_auto_detect_prefers_first_search_dir(
     tmp_path, monkeypatch, mock_exec
 ):
     monkeypatch.chdir(tmp_path)
-    for db_dir in SEARCH_DIRS:
+    for db_dir in SEARCH[:5]:
         (tmp_path / db_dir).mkdir()
         (tmp_path / db_dir / "compile_commands.json").write_text("[]")
 
     run_clang_tidy(["a.cpp"])
 
     mock_exec.assert_called_once_with(
-        ["clang-tidy", "-quiet", "-p", SEARCH_DIRS[0], "a.cpp"]
+        ["clang-tidy", "-quiet", "-p", SEARCH[:5][0], "a.cpp"]
     )
 
 
@@ -1128,7 +1126,7 @@ def test_run_uses_the_resolved_executable(mock_resolve):
 
 def test_line_filter_option(monkeypatch):
     monkeypatch.setattr(clang_tidy.os, "sep", "/")
-    option = _line_filter_option({"./src/a.cpp": [[3, 3], [7, 8]], "b.h": [[1, 1]]})
+    option = _line_filter_option({"./src/a.cpp": [[3, 3], [7, 8]], "b.h": [[1, 1]]}, "")
 
     assert option == (
         '--line-filter=[{"name":"src/a.cpp","lines":[[3,3],[7,8]]},'
@@ -1139,7 +1137,7 @@ def test_line_filter_option(monkeypatch):
 def test_line_filter_option_lists_windows_separators(monkeypatch):
     monkeypatch.setattr(clang_tidy.os, "sep", "\\")
 
-    option = _line_filter_option({"src/a.cpp": [[1, 2]]})
+    option = _line_filter_option({"src/a.cpp": [[1, 2]]}, "")
 
     assert option == (
         '--line-filter=[{"name":"src/a.cpp","lines":[[1,2]]},'
@@ -1219,7 +1217,7 @@ def test_line_filter_lists_longer_names_first(monkeypatch):
     # "data.cpp" ends with "a.cpp".
     monkeypatch.setattr(clang_tidy.os, "sep", "/")
 
-    option = _line_filter_option({"a.cpp": [[5, 5]], "data.cpp": [[1, 1]]})
+    option = _line_filter_option({"a.cpp": [[5, 5]], "data.cpp": [[1, 1]]}, "")
 
     assert option == (
         '--line-filter=[{"name":"data.cpp","lines":[[1,1]]},'
@@ -1557,7 +1555,7 @@ def test_set_macos_sdkroot_keeps_environment(monkeypatch, platform, sdkroot):
     "outcome",
     (
         OSError("xcrun not found"),
-        subprocess.CalledProcessError(1, ["xcrun"]),
+        MagicMock(returncode=1, stdout=""),
         MagicMock(stdout="\n"),
     ),
 )
@@ -1637,3 +1635,12 @@ def test_source_files_go_before_compiler_arguments_in_every_command(
         assert command[-4][:14] == "--line-filter="
         assert command[-3] in ("a.cpp", "b.cpp")
         assert command[-2:] == ["--", "-std=c++17"]
+
+
+def test_split_source_files_finds_a_single_file_with_another_suffix(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "x.metal").write_text("")
+
+    assert split_source_files(["x.metal"]) == ([], ["x.metal"])

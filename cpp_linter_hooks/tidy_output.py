@@ -3,7 +3,7 @@
 import os
 import re
 
-from cpp_linter_hooks import compile_db
+from cpp_linter_hooks.compile_db import HINT
 
 NO_CHECKS_ERROR = "Error: no checks enabled."
 NO_CHECKS_HINT = """\
@@ -55,49 +55,42 @@ DIAGNOSTIC_START = re.compile(
 DIAGNOSTIC_PATH = re.compile(r"^.+?(?=:\d+:\d+: )", re.MULTILINE)
 
 
-def _spell_paths_alike(diagnostic: str) -> str:
-    """Return a diagnostic with its paths relative to the current folder.
+def _relative(match: re.Match) -> str:
+    """Return a path relative to the current folder.
 
     clang-tidy can call one header "/repo/src/a.h", "/repo/src/x/../a.h" and
     "../src/a.h", which is relative to a folder of the compilation database.
     """
     here = os.getcwd().replace("\\", "/") + "/"
-
-    def spell(match: re.Match) -> str:
-        path = os.path.normpath(match[0]).replace("\\", "/")
-        return re.sub(r"^(\.\./)+", "", path.removeprefix(here))
-
-    return DIAGNOSTIC_PATH.sub(spell, diagnostic)
+    path = os.path.normpath(match[0]).replace("\\", "/")
+    return re.sub(r"^(\.\./)+", "", path.removeprefix(here))
 
 
 def _combine(outputs: list[str]) -> str:
-    """Join the outputs of several runs, with each diagnostic once.
+    """Join the outputs of several runs.
 
-    Every file that includes a header reports the header's diagnostics.
+    Every file that includes a header reports the header's diagnostics, so each
+    diagnostic is kept once.
     """
     if len(outputs) == 1:
         return outputs[0].rstrip("\n")
-    diagnostics: dict[str, str] = {}
+    unique: dict[str, str] = {}
     for output in outputs:
         for text in DIAGNOSTIC_START.split(output):
             text = text.rstrip("\n")
-            if text:
-                diagnostics.setdefault(_spell_paths_alike(text), text)
-    return "\n".join(diagnostics.values())
+            unique.setdefault(DIAGNOSTIC_PATH.sub(_relative, text), text)
+    return "\n".join(text for text in unique.values() if text)
 
 
 def summarize(outputs: list[str], verbose: bool) -> str:
     """Return what the hook prints for the outputs of its clang-tidy runs."""
     # After this error clang-tidy only prints its --help text.
     checked = [output for output in outputs if NO_CHECKS_ERROR not in output]
-    output = _combine(
-        checked if verbose else [NOISE.sub("", output) for output in checked]
-    )
-    parts = [output]
-    if DATABASE_ERROR.search(output):
-        parts.append(compile_db.HINT)
-    if MSVC_ERROR.search(output):
-        parts.append(MSVC_HINT)
-    if len(checked) < len(outputs):
-        parts.append(NO_CHECKS_HINT)
+    output = _combine([o if verbose else NOISE.sub("", o) for o in checked])
+    hints = [
+        (DATABASE_ERROR.search(output), HINT),
+        (MSVC_ERROR.search(output), MSVC_HINT),
+        (len(checked) < len(outputs), NO_CHECKS_HINT),
+    ]
+    parts = [output, *(hint for applies, hint in hints if applies)]
     return "\n\n".join(part for part in parts if part)
