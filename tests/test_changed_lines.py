@@ -4,9 +4,9 @@ from unittest.mock import patch
 import pytest
 
 from cpp_linter_hooks.changed_lines import (
-    _parse_added_lines,
+    PREFIX,
+    _added_lines,
     changed_lines,
-    diff_range,
     normalize,
 )
 
@@ -83,10 +83,10 @@ def test_first_commit_that_an_earlier_hook_changed(tmp_path, monkeypatch):
     git(tmp_path, "init", "-q")
     (tmp_path / "a.cpp").write_text("int  x;\n")
     git(tmp_path, "add", "a.cpp")
-    (tmp_path / "a.cpp").write_text("int x;\n")
+    (tmp_path / "a.cpp").write_text("int x;\nint y;\n")
     monkeypatch.chdir(tmp_path)
 
-    assert changed_lines(["a.cpp"]) is None
+    assert changed_lines(["a.cpp"]) == {"a.cpp": [[1, 2]]}
 
 
 def test_new_file_counts_every_line(repo):
@@ -216,14 +216,6 @@ def test_no_files():
     assert changed_lines([]) is None
 
 
-def test_diff_range(monkeypatch):
-    assert diff_range() == ["--cached"]
-    monkeypatch.setenv("PRE_COMMIT_FROM_REF", "origin/main")
-    assert diff_range() == ["--cached"]
-    monkeypatch.setenv("PRE_COMMIT_TO_REF", "HEAD")
-    assert diff_range() == ["origin/main...HEAD"]
-
-
 @pytest.mark.parametrize(
     ("path", "expected"),
     (("a.cpp", "a.cpp"), ("./src/a.cpp", "src/a.cpp"), ("././a.cpp", "a.cpp")),
@@ -240,17 +232,17 @@ def test_added_line_that_looks_like_a_file_header(repo):
     assert changed_lines(["a.cpp"]) == {"a.cpp": [[3, 3], [7, 7]]}
 
 
-def test_parse_added_lines_of_a_cut_off_diff():
-    diff = "+++ b/a.cpp\n@@ -0,0 +1,3 @@\n+a"
+def test_added_lines_of_a_cut_off_diff():
+    diff = f"+++ {PREFIX}a.cpp\n@@ -0,0 +1,3 @@\n+a"
 
-    assert _parse_added_lines(diff) == {"a.cpp": [[1, 3]]}
+    assert _added_lines(diff) == {"a.cpp": [[1, 3]]}
 
 
-def test_parse_added_lines():
+def test_added_lines():
     lines = [
         "diff --git a/a.cpp b/a.cpp",
         "--- a/a.cpp",
-        "+++ b/a.cpp",
+        f"+++ {PREFIX}a.cpp",
         "@@ -3 +3 @@",
         "-old",
         "+new",
@@ -271,13 +263,13 @@ def test_parse_added_lines():
         "-y",
         "diff --git a/b.cpp b/b.cpp",
         "--- a/b.cpp",
-        '+++ "b/sp\\303\\251cial \\"q\\".cpp"',
+        f'+++ "{PREFIX}spécial \\"q\\".cpp"',
         "@@ -0,0 +1,2 @@",
         "+a",
         "+b",
     ]
 
-    assert _parse_added_lines("\n".join(lines)) == {
+    assert _added_lines("\n".join(lines)) == {
         "a.cpp": [[3, 3], [11, 14]],
         'spécial "q".cpp': [[1, 2]],
     }
