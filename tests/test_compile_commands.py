@@ -142,8 +142,9 @@ def test_invalid_database(repo, probe, content):
     assert not compile_commands.write_corrected_database("build", str(repo), "tidy")
 
 
-def test_entry_without_a_command_is_left_out(repo, probe):
-    write_db(repo, "", "g++ -c main.cpp")
+@pytest.mark.parametrize("empty", ["", " ", []])
+def test_entry_without_a_command_is_left_out(repo, probe, empty):
+    write_db(repo, empty, "g++ -c main.cpp")
     assert corrected(repo) == [f"g++ {SILENCE} -c main.cpp".split()]
 
 
