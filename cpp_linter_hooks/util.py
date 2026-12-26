@@ -47,6 +47,20 @@ def file_argument(arg: str) -> str:
     return f"./{arg}" if arg.startswith("-") and os.path.isfile(arg) else arg
 
 
+def _find_in(folder: str, bins: str, tool: str, version: str | None) -> list[tuple]:
+    """Return the complete wheels of a tool in a folder that match *version*."""
+    found = []
+    package = tool.replace("-", "_")
+    # pip writes RECORD last, so a wheel without it is not complete.
+    for record in glob.glob(f"{package}-*.dist-info/RECORD", root_dir=folder):
+        installed = record.split("-", 1)[1].partition(".dist-info")[0]
+        path = shutil.which(tool, path=bins)
+        if path and (version is None or f"{installed}.".startswith(f"{version}.")):
+            numbers = [int(n) for n in re.findall(r"\d+", installed)]
+            found.append((numbers, path, installed))
+    return found
+
+
 def _find_installed(tool: str, version: str | None) -> tuple[str, str] | None:
     """Return the path and version of an installed tool that matches *version*.
 
@@ -54,32 +68,17 @@ def _find_installed(tool: str, version: str | None) -> tuple[str, str] | None:
     additional_dependencies. Without a version it is the only one that counts,
     because another project may have asked for the others.
     """
-    package = tool.replace("-", "_")
     paths = sysconfig.get_paths()
-    # The folders with a wheel, and where its executable is.
-    own = [(paths[lib], paths["scripts"]) for lib in ("purelib", "platlib")]
-    others = []
-    if version:
+    found = _find_in(paths["purelib"], paths["scripts"], tool, version)
+    found += _find_in(paths["platlib"], paths["scripts"], tool, version)
+    if version and not found:
         for name in glob.glob(f"{tool}-*", root_dir=VERSIONS_DIR):
             folder = os.path.join(VERSIONS_DIR, name)
+            package = os.path.join(folder, tool.replace("-", "_"))
             # Old clang-format wheels have no "data" folder.
-            bins = [os.path.join(folder, package, b) for b in ("data/bin", "bin")]
-            others.append((folder, os.pathsep.join(bins)))
-    for places in (own, others):
-        found = []
-        for folder, bins in places:
-            # pip writes RECORD last, so a wheel without it is not complete.
-            for record in glob.glob(f"{package}-*.dist-info/RECORD", root_dir=folder):
-                installed = record.split("-", 1)[1].partition(".dist-info")[0]
-                path = shutil.which(tool, path=bins)
-                if path and f"{installed}.".startswith(
-                    f"{version}." if version else ""
-                ):
-                    numbers = [int(n) for n in re.findall(r"\d+", installed)]
-                    found.append((numbers, path, installed))
-        if found:
-            return max(found)[1:]
-    return None
+            bins = os.pathsep.join([f"{package}/data/bin", f"{package}/bin"])
+            found += _find_in(folder, bins, tool, version)
+    return max(found)[1:] if found else None
 
 
 def _install(tool: str, version: str | None) -> None:
