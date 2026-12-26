@@ -169,9 +169,14 @@ def test_pushed_range_with_uncommitted_changes(repo, monkeypatch):
     edit(repo / "a.cpp", {5: "pushed 5\n"})
     git(repo, "commit", "-q", "-am", "second")
     head = git(repo, "rev-parse", "HEAD").strip()
+    # The target branch moved on. Its new lines are not part of the push.
+    git(repo, "checkout", "-q", "-b", "upstream", base)
+    edit(repo / "a.cpp", {8: "upstream 8\n"})
+    git(repo, "commit", "-q", "-am", "upstream")
+    git(repo, "checkout", "-q", "-")
     edit(repo / "a.cpp", {1: "not pushed\nnot pushed\n"})
     git(repo, "add", "a.cpp")
-    monkeypatch.setenv("PRE_COMMIT_FROM_REF", base)
+    monkeypatch.setenv("PRE_COMMIT_FROM_REF", "upstream")
     monkeypatch.setenv("PRE_COMMIT_TO_REF", head)
 
     assert changed_lines(["a.cpp"]) == {"a.cpp": [[1, 2], [6, 6]]}
