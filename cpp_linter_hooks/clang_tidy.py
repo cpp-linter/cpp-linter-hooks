@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from argparse import ArgumentParser, ArgumentTypeError
+from argparse import ArgumentTypeError
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -23,7 +23,7 @@ from cpp_linter_hooks.tidy_args import (
     split_source_files,
     take_build_path,
 )
-from cpp_linter_hooks.util import file_argument, resolve_install_with_diagnostics
+from cpp_linter_hooks.util import Stop, file_argument, find_tool, hook_parser
 
 # The longest --line-filter in a command. Windows limits a whole command line to
 # 32,767 characters, and Linux limits one argument to 128 KiB.
@@ -40,16 +40,8 @@ def _positive_int(value: str) -> int:
 
 # No -h: argparse would read clang-tidy's -header-filter=... as -h, print the help
 # and exit with 0, so the hook would pass without checking anything.
-parser = ArgumentParser(add_help=False)
+parser = hook_parser("clang-tidy", add_help=False)
 parser.add_argument("--help", action="help", help="Show this help message and exit")
-parser.add_argument(
-    "--version",
-    default=None,
-    help=(
-        "Version of clang-tidy to install and run; defaults to the latest stable "
-        "wheel on PyPI"
-    ),
-)
 parser.add_argument(
     "--compile-commands",
     default=None,
@@ -68,9 +60,6 @@ parser.add_argument(
     type=_positive_int,
     default=None,
     help="Number of files to check at once (default: the number of processor cores)",
-)
-parser.add_argument(
-    "-v", "--verbose", action="store_true", help="Enable verbose output"
 )
 parser.add_argument("--fix", action="store_true", help="Apply fixes in place (-fix)")
 parser.add_argument(
@@ -271,13 +260,10 @@ def run_clang_tidy(args=None) -> tuple[int, str]:
         print(f"Using the compilation database in {database}", file=sys.stderr)
 
     # 4. Find or install clang-tidy.
-    tool_path, error = resolve_install_with_diagnostics(
-        "clang-tidy", hook_args.version, verbose
-    )
-    if error is not None:
-        return 1, error
-    # Run the executable that was found, not whatever comes first on PATH.
-    executable = str(tool_path) if tool_path else "clang-tidy"
+    try:
+        executable = find_tool("clang-tidy", hook_args.version, verbose)
+    except Stop as stop:
+        return stop.args
     _set_macos_sdkroot(verbose)
 
     # 5. Run it.

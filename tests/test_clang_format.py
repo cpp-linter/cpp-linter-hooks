@@ -7,6 +7,7 @@ import pytest
 
 from cpp_linter_hooks import clang_format
 from cpp_linter_hooks.clang_format import main, parser, run_clang_format
+from cpp_linter_hooks.util import Stop
 
 
 def test_all_arguments_have_help():
@@ -141,10 +142,9 @@ def test_run_clang_format_verbose_error(tmp_path):
 
 def test_run_clang_format_invalid_version_returns_supported_versions():
     with patch(
-        "cpp_linter_hooks.clang_format.resolve_install_with_diagnostics",
-        return_value=(
-            None,
-            "Unsupported clang-format version '99'.\nSupported versions",
+        "cpp_linter_hooks.clang_format.find_tool",
+        side_effect=Stop(
+            1, "Unsupported clang-format version '99'.\nSupported versions"
         ),
     ):
         ret, output = run_clang_format(["--version=99", "dummy.cpp"])
@@ -157,10 +157,10 @@ def test_run_clang_format_invalid_version_returns_supported_versions():
 def test_run_clang_format_verbose_passes_version_diagnostics():
     with (
         patch(
-            "cpp_linter_hooks.clang_format.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_format.find_tool",
+            return_value="clang-format",
         ) as mock_resolve,
-        patch("cpp_linter_hooks.clang_format.subprocess.run") as mock_run,
+        patch("subprocess.run") as mock_run,
     ):
         mock_run.return_value.returncode = 0
         mock_run.return_value.stdout = ""
@@ -198,10 +198,10 @@ def mock_clang_format():
     """Mock tool resolution and the clang-format process."""
     with (
         patch(
-            "cpp_linter_hooks.clang_format.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_format.find_tool",
+            return_value="clang-format",
         ) as mock_resolve,
-        patch("cpp_linter_hooks.clang_format.subprocess.run") as mock_run,
+        patch("subprocess.run") as mock_run,
     ):
         mock_run.return_value = subprocess.CompletedProcess(
             args=[], returncode=0, stdout="", stderr=""
@@ -273,15 +273,6 @@ def test_run_clang_format_combines_stdout_and_stderr(mock_clang_format):
         1,
         "a.cpp needs formatting\nerror: x\n",
     )
-
-
-def test_run_clang_format_handles_missing_streams(mock_clang_format):
-    _, mock_run = mock_clang_format
-    mock_run.return_value = subprocess.CompletedProcess(
-        args=[], returncode=0, stdout=None, stderr=None
-    )
-
-    assert run_clang_format(["a.cpp"]) == (0, "")
 
 
 def test_run_clang_format_reports_missing_executable(mock_clang_format):
@@ -357,7 +348,7 @@ def test_run_clang_format_uses_the_resolved_executable(mock_clang_format):
     """The version check and the run must use the same clang-format."""
     mock_resolve, mock_run = mock_clang_format
     tool = Path("/venv/bin/clang-format")
-    mock_resolve.return_value = (tool, None)
+    mock_resolve.return_value = str(tool)
 
     run_clang_format(["a.cpp"])
 

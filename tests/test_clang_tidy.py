@@ -33,6 +33,7 @@ from cpp_linter_hooks.tidy_output import (
     NO_CHECKS_HINT,
     summarize,
 )
+from cpp_linter_hooks.util import Stop
 
 
 def test_all_arguments_have_help():
@@ -95,7 +96,7 @@ def test_run_clang_tidy_invalid(args, expected_retval, tmp_path):
     assert ret == expected_retval
 
 
-# --- compile_commands tests (all mock subprocess.run and resolve_install) ---
+# --- compile_commands tests (all mock subprocess.run and find_tool) ---
 
 _MOCK_RUN = MagicMock(returncode=0, stdout="", stderr="")
 
@@ -104,8 +105,8 @@ def _patch():
     return (
         patch("cpp_linter_hooks.clang_tidy.subprocess.run", return_value=_MOCK_RUN),
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     )
 
@@ -119,8 +120,8 @@ def test_compile_commands_explicit(tmp_path):
             "cpp_linter_hooks.clang_tidy.subprocess.run", return_value=_MOCK_RUN
         ) as mock_run,
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     ):
         run_clang_tidy([f"--compile-commands={db_dir}", "dummy.cpp"])
@@ -139,8 +140,8 @@ def test_compile_commands_auto_detect(tmp_path, monkeypatch):
             "cpp_linter_hooks.clang_tidy.subprocess.run", return_value=_MOCK_RUN
         ) as mock_run,
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     ):
         run_clang_tidy(["dummy.cpp"])
@@ -160,8 +161,8 @@ def test_compile_commands_auto_detect_fallback(tmp_path, monkeypatch):
             "cpp_linter_hooks.clang_tidy.subprocess.run", return_value=_MOCK_RUN
         ) as mock_run,
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     ):
         run_clang_tidy(["dummy.cpp"])
@@ -177,8 +178,8 @@ def test_compile_commands_none(tmp_path, monkeypatch):
             "cpp_linter_hooks.clang_tidy.subprocess.run", return_value=_MOCK_RUN
         ) as mock_run,
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     ):
         run_clang_tidy(["dummy.cpp"])
@@ -197,8 +198,8 @@ def test_compile_commands_conflict_guard(tmp_path, monkeypatch):
             "cpp_linter_hooks.clang_tidy.subprocess.run", return_value=_MOCK_RUN
         ) as mock_run,
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     ):
         run_clang_tidy(["-p", "./custom", "dummy.cpp"])
@@ -218,8 +219,8 @@ def test_compile_commands_no_flag(tmp_path, monkeypatch):
             "cpp_linter_hooks.clang_tidy.subprocess.run", return_value=_MOCK_RUN
         ) as mock_run,
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     ):
         run_clang_tidy(["--no-compile-commands", "dummy.cpp"])
@@ -231,8 +232,8 @@ def test_compile_commands_invalid_path(tmp_path):
     # Case 1: directory does not exist
     fake_dir = tmp_path / "nonexistent"
     with patch(
-        "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-        return_value=(None, None),
+        "cpp_linter_hooks.clang_tidy.find_tool",
+        return_value="clang-tidy",
     ):
         ret, output = run_clang_tidy([f"--compile-commands={fake_dir}", "dummy.cpp"])
     assert ret == 1
@@ -244,8 +245,8 @@ def test_compile_commands_invalid_path(tmp_path):
     empty_dir = tmp_path / "empty_build"
     empty_dir.mkdir()
     with patch(
-        "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-        return_value=(None, None),
+        "cpp_linter_hooks.clang_tidy.find_tool",
+        return_value="clang-tidy",
     ):
         ret, output = run_clang_tidy([f"--compile-commands={empty_dir}", "dummy.cpp"])
     assert ret == 1
@@ -264,8 +265,8 @@ def test_compile_commands_explicit_with_p_conflict(tmp_path, capsys):
             "cpp_linter_hooks.clang_tidy.subprocess.run", return_value=_MOCK_RUN
         ) as mock_run,
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     ):
         run_clang_tidy([f"--compile-commands={db_dir}", "-p", "./other", "dummy.cpp"])
@@ -284,8 +285,8 @@ def test_verbose_prints_compile_db_path(tmp_path, monkeypatch, capsys):
     with (
         patch("cpp_linter_hooks.clang_tidy.subprocess.run", return_value=_MOCK_RUN),
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     ):
         run_clang_tidy(["--verbose", "dummy.cpp"])
@@ -299,8 +300,8 @@ def test_verbose_prints_compile_db_generation_hint_when_not_found(
     with (
         patch("cpp_linter_hooks.clang_tidy.subprocess.run", return_value=_MOCK_RUN),
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     ):
         run_clang_tidy(["--verbose", "dummy.cpp"])
@@ -313,8 +314,8 @@ def test_verbose_prints_compile_db_generation_hint_when_not_found(
 
 def test_invalid_version_returns_supported_versions():
     with patch(
-        "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-        return_value=(None, "Unsupported clang-tidy version '99'.\nSupported versions"),
+        "cpp_linter_hooks.clang_tidy.find_tool",
+        side_effect=Stop(1, "Unsupported clang-tidy version '99'.\nSupported versions"),
     ):
         ret, output = run_clang_tidy(["--version=99", "dummy.cpp"])
 
@@ -355,8 +356,8 @@ def test_no_verbose_no_extra_stderr(tmp_path, monkeypatch, capsys):
     with (
         patch("cpp_linter_hooks.clang_tidy.subprocess.run", return_value=_MOCK_RUN),
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     ):
         run_clang_tidy(["dummy.cpp"])
@@ -421,8 +422,8 @@ def test_jobs_parallelizes_source_files_and_preserves_output_order():
     with (
         patch("cpp_linter_hooks.clang_tidy._exec_clang_tidy", side_effect=fake_exec),
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     ):
         ret, output = run_clang_tidy(
@@ -446,8 +447,8 @@ def test_jobs_parallelizes_only_trailing_source_files():
             "cpp_linter_hooks.clang_tidy._exec_clang_tidy", return_value=(0, "")
         ) as mock_exec,
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     ):
         run_clang_tidy(
@@ -474,8 +475,8 @@ def test_jobs_with_export_fixes_forces_serial_execution():
             "cpp_linter_hooks.clang_tidy._exec_clang_tidy", return_value=(0, "")
         ) as mock_exec,
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     ):
         run_clang_tidy(
@@ -510,8 +511,8 @@ def test_fix_flag_appends_fix_to_command():
             "cpp_linter_hooks.clang_tidy._exec_clang_tidy", return_value=(0, "")
         ) as mock_exec,
         patch(
-            "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-            return_value=(None, None),
+            "cpp_linter_hooks.clang_tidy.find_tool",
+            return_value="clang-tidy",
         ),
     ):
         run_clang_tidy(["--fix", "-p", "./build", "dummy.cpp"])
@@ -528,8 +529,8 @@ def test_fix_flag_appends_fix_to_command():
 def mock_resolve():
     """Skip the PyPI lookup and wheel installation."""
     with patch(
-        "cpp_linter_hooks.clang_tidy.resolve_install_with_diagnostics",
-        return_value=(None, None),
+        "cpp_linter_hooks.clang_tidy.find_tool",
+        return_value="clang-tidy",
     ) as mock:
         yield mock
 
@@ -1109,7 +1110,7 @@ def test_run_clang_tidy_with_split_checks_runs_the_real_tool(tmp_path):
 def test_run_uses_the_resolved_executable(mock_resolve):
     """The version check and the run must use the same clang-tidy."""
     tool = Path("/venv/bin/clang-tidy")
-    mock_resolve.return_value = (tool, None)
+    mock_resolve.return_value = str(tool)
     with patch(
         "cpp_linter_hooks.clang_tidy._exec_clang_tidy", return_value=(0, "")
     ) as mock_exec:
