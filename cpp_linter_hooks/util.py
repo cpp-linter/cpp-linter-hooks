@@ -92,7 +92,8 @@ def _install(tool: str, version: str | None) -> None:
         # pip does not replace what an interrupted install left behind.
         shutil.rmtree(target, ignore_errors=True)
         command += ["--target", target]
-    result = run([*command, requirement])
+    # Unlike the clang tools, pip prints in the system's encoding, such as GBK.
+    result = run([*command, requirement], encoding=None)
     if result.returncode != 0:
         raise Stop(
             1,

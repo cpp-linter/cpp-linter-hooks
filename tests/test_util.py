@@ -115,6 +115,14 @@ def test_install_lets_pip_pick_the_version(base, version, requirement):
     assert run.call_args.args[0] == [*PIP, "--target", str(target), requirement]
 
 
+def test_pip_output_is_read_in_the_system_encoding():
+    completed = subprocess.CompletedProcess(args=[], returncode=0)
+    with patch("subprocess.run", return_value=completed) as run:
+        _install("clang-tidy", None)
+
+    assert run.call_args.kwargs["encoding"] is None
+
+
 def test_pip_error_is_reported():
     completed = subprocess.CompletedProcess(
         args=[],
