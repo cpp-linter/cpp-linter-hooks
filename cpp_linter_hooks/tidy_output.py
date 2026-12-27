@@ -84,7 +84,8 @@ def _combine(outputs: list[str]) -> str:
             text = text.rstrip("\n")
             key = DIAGNOSTIC_PATH.sub(_relative, text)
             if text.startswith(NO_DATABASE):
-                key = NO_DATABASE  # The rest names the file.
+                # The file and its folder come first, and then the reason.
+                key = text.rpartition(" or any parent directory\n")[2]
             unique.setdefault(key, text)
     return "\n".join(text for text in unique.values() if text)
 
