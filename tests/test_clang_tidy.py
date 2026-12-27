@@ -715,6 +715,21 @@ def test_summary_shows_a_header_warning_once(path, shown):
     assert output.count("warning: x") == shown + 2
 
 
+def test_summary_shows_a_missing_database_once():
+    message = (
+        "Error while trying to load a compilation database:\n"
+        'Could not auto-detect compilation database for file "{0}"\n'
+        "Running without flags.\n"
+    )
+    first, second = message.format("a.cpp"), message.format("b.cpp")
+    warnings = "In file included from b.cpp:1:\n./b.h:1:1: warning: x"
+
+    output = summarize([first, second + warnings], verbose=False)
+
+    assert output.startswith(first + warnings)
+    assert "for file" not in output.removeprefix(first)
+
+
 def test_hook_options_are_not_passed_to_clang_tidy(mock_resolve, mock_exec, capsys):
     run_clang_tidy(
         [
