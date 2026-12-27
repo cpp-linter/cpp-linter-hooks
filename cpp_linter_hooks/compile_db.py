@@ -4,8 +4,7 @@ import glob
 import os
 from pathlib import Path
 
-from cpp_linter_hooks.compile_commands import COMPILE_COMMANDS_JSON
-
+COMPILE_COMMANDS_JSON = "compile_commands.json"
 # The hook looks in these folders first. When a pattern matches several folders,
 # the most recently written compile_commands.json wins.
 SEARCH_DIRS = ["build", "out", "cmake-build-debug", "_build", "builddir"]

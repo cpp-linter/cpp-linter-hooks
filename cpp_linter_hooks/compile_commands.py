@@ -17,9 +17,11 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections import defaultdict
 from pathlib import Path
 
-COMPILE_COMMANDS_JSON = "compile_commands.json"
+from cpp_linter_hooks.compile_db import COMPILE_COMMANDS_JSON
+from cpp_linter_hooks.util import run
 
 # Programs that run the compiler given as their first argument.
 LAUNCHERS = {"ccache", "sccache", "distcc"}
@@ -64,9 +66,6 @@ REJECTED_OPTION = re.compile(
 WORD = re.compile(r"""(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'\\]++)+""", re.DOTALL)
 QUOTED = re.compile(r"""\\(.)|'([^']*)'|"((?:\\.|[^"\\])*)\"""", re.DOTALL)
 
-# An option, with its value when that is a separate argument.
-Option = tuple[str, ...]
-
 
 def _unquote(match: re.Match) -> str:
     """Return an escaped character or a quoted text without its quotes."""
@@ -89,89 +88,66 @@ def _name(program: str) -> str:
     return re.split(r"[/\\]", program)[-1].lower().removesuffix(".exe")
 
 
-def _options(args: list[str]) -> list[Option]:
-    """Join each option with its value."""
-    rest = iter(args)
-    return [(a, next(rest, "")) if a in WITH_VALUE else (a,) for a in rest]
-
-
 class _Command:
     """The command of one file."""
 
     def __init__(self, entry: dict):
         self.entry = entry
         args = entry.get("arguments") or _split(entry["command"])
-        if _name(args[0]) in LAUNCHERS:
-            args = args[1:]
-        self.compiler = args[0]
-        self.is_msvc = _name(args[0]) in MSVC
-        self.options = self._usable(_options(args[1:]))
-        # The options that choose the target.
+        self.compiler, *args = args[_name(args[0]) in LAUNCHERS :]
+        self.is_msvc = _name(self.compiler) in MSVC
+        # Each option, with its value when that is a separate argument.
+        self.options: list[tuple[str, ...]] = []
+        rest = iter(args)
+        pairs = ((a, next(rest, "")) if a in WITH_VALUE else (a,) for a in rest)
+        for *option, arg in pairs:
+            if arg == "-include-pch":
+                next(pairs, None)  # The precompiled header of one clang version.
+            elif not self._is_unusable(arg):
+                # .clang-tidy decides what is an error.
+                self.options.append((*option, re.sub("^-Werror=", "-W", arg)))
+        # Files with the same compiler and target accept the same options.
         self.target = [
             arg
             for option in self.options
             if option[0] in ("-target", "-arch") or option[0].startswith("--target=")
             for arg in option
         ]
+        self.group = (self.compiler, *self.target)
 
-    def _usable(self, options: list[Option]) -> list[Option]:
-        """Drop the options that no clang-tidy can use."""
-        kept = []
-        rest = iter(options)
-        for option in rest:
-            arg = option[-1]
-            if arg == "-include-pch":
-                next(rest, None)  # The precompiled header of one clang version.
-            elif not (
-                arg == "-Werror"  # .clang-tidy decides what is an error.
-                or (self.is_msvc and MSVC_UNWANTED.match(arg))
-                or self._is_missing_modmap(arg)
-            ):
-                if arg.startswith("-Werror="):
-                    arg = "-W" + arg.removeprefix("-Werror=")
-                kept.append((*option[:-1], arg))
-        return kept
-
-    def _is_missing_modmap(self, arg: str) -> bool:
-        """Return whether arg is an @file.modmap that the build did not write yet."""
-        if not (arg.startswith("@") and arg.endswith(".modmap")):
-            return False
-        return not os.path.exists(os.path.join(self.entry["directory"], arg[1:]))
+    def _is_unusable(self, arg: str) -> bool:
+        """Return whether no clang-tidy can use the option."""
+        if arg.startswith("@") and arg.endswith(".modmap"):
+            # The build may not have written this file yet.
+            return not os.path.exists(os.path.join(self.entry["directory"], arg[1:]))
+        return arg == "-Werror" or bool(self.is_msvc and MSVC_UNWANTED.match(arg))
 
     def uncertain_options(self) -> list[str]:
         """Return the options that clang-tidy may reject."""
+        single = [option[0] for option in self.options if len(option) == 1]
         return [
-            option[0]
-            for option in self.options
-            if len(option) == 1
-            and option[0].startswith("-")
-            and not option[0].startswith(COMMON_OPTIONS)
-            and option[0] not in HIDING_OPTIONS
+            option
+            for option in single
+            if option.startswith("-")
+            and not option.startswith(COMMON_OPTIONS)
+            and option not in HIDING_OPTIONS
         ]
 
     def corrected(self, rejected: set[str]) -> dict:
         """Return the entry with a command that clang-tidy accepts."""
         args = [self.compiler, *SILENCE]
         if CROSS_COMPILER.fullmatch(_name(self.compiler)):
-            header_options = [
-                option[0]
-                for option in self.options
-                if option[0].startswith(("-m", "--sysroot=", "-nostdinc"))
-            ]
+            prefixes = ("-m", "--sysroot=", "-nostdinc")
+            options = [o[0] for o in self.options if o[0].startswith(prefixes)]
             language = "c" if self.entry["file"].endswith(".c") else "c++"
-            for folder in _cross_headers(
-                self.compiler, *header_options, "-x", language
-            ):
+            for folder in _cross_headers(self.compiler, *options, "-x", language):
                 args += ["-idirafter", folder]
         for option in self.options:
             # clang names some options without their value, such as '-mabi='.
             if rejected.isdisjoint((option[0], option[0].partition("=")[0] + "=")):
                 args += option
-        return {
-            "directory": self.entry["directory"],
-            "file": self.entry["file"],
-            "arguments": args,
-        }
+        entry = {key: self.entry[key] for key in ("directory", "file")}
+        return {**entry, "arguments": args}
 
 
 def _rejected(executable: str, compiler: str, options: list[str]) -> set[str]:
@@ -184,13 +160,7 @@ def _rejected(executable: str, compiler: str, options: list[str]) -> set[str]:
         Path(folder, COMPILE_COMMANDS_JSON).write_text(json.dumps([entry]))
         # clang-tidy does not start without a real check, so one is on.
         checks = "--checks=-*,clang-diagnostic-*,bugprone-assert-side-effect"
-        sp = subprocess.run(
-            [executable, "-p", folder, "--config={}", checks, str(source)],
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
+        sp = run([executable, "-p", folder, "--config={}", checks, str(source)])
     output = sp.stdout + sp.stderr
     rejected = {option + value for value, option in REJECTED_VALUE.findall(output)}
     # clang writes "-fdiagnostics-format json" for -fdiagnostics-format=json.
@@ -203,16 +173,9 @@ def _cross_headers(compiler: str, *options: str) -> list[str]:
     program = shutil.which(compiler)
     if program is None:
         return []
-    sp = subprocess.run(
-        [program, *options, "-E", "-v", os.devnull],
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        env={**os.environ, "LC_ALL": "C"},
-        timeout=30,
-    )
-    listing = sp.stderr.partition("#include <...> search starts here:")[2]
+    command = [program, *options, "-E", "-v", os.devnull]
+    output = run(command, env={**os.environ, "LC_ALL": "C"}, timeout=30).stderr
+    listing = output.partition("#include <...> search starts here:")[2]
     listing = listing.partition("End of search list.")[0]
     folders = [os.path.normpath(line.strip()) for line in listing.splitlines() if line]
     return [folder for folder in folders if not BUILTIN_HEADERS.search(folder)]
@@ -228,20 +191,19 @@ def _correct(entries: list[dict], executable: str) -> list[dict]:
     ]
     # Without any command the database is invalid, and clang-tidy says so.
     commands = [_Command(entry) for entry in usable or entries]
-    # Run clang-tidy once for all files with the same compiler and target.
-    uncertain: dict[tuple[str, ...], dict[str, None]] = {}
+    # Run clang-tidy once for each group.
+    uncertain: dict[tuple, dict[str, None]] = defaultdict(dict)
     for command in commands:
         if not command.is_msvc:
-            group = uncertain.setdefault((command.compiler, *command.target), {})
-            group.update(dict.fromkeys(command.uncertain_options()))
+            options = dict.fromkeys(command.uncertain_options())
+            uncertain[command.group].update(options)
     rejected = {
-        (compiler, *target): _rejected(executable, compiler, [*target, *options])
-        for (compiler, *target), options in uncertain.items()
-        if target or options
+        group: _rejected(executable, group[0], [*group[1:], *options])
+        for group, options in uncertain.items()
+        if group[1:] or options
     }
     return [
-        command.corrected(rejected.get((command.compiler, *command.target), set()))
-        for command in commands
+        command.corrected(rejected.get(command.group, set())) for command in commands
     ]
 
 
@@ -253,9 +215,8 @@ def write_corrected_database(folder: str, copy: str, executable: str) -> bool:
     """
     try:
         entries = json.loads(Path(folder, COMPILE_COMMANDS_JSON).read_bytes())
-        entries = _correct(entries, executable)
         # ASCII would spell an emoji as two escapes, which clang-tidy cannot read.
-        content = json.dumps(entries, ensure_ascii=False)
+        content = json.dumps(_correct(entries, executable), ensure_ascii=False)
         Path(copy, COMPILE_COMMANDS_JSON).write_text(content, encoding="utf-8")
     except (OSError, ValueError, LookupError, TypeError, AttributeError):
         return False

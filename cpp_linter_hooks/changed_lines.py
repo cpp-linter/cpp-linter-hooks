@@ -1,142 +1,80 @@
 """Find the lines that a commit or push changes, using git."""
 
-import codecs
+import ast
 import os
 import re
 import subprocess
-from collections.abc import Iterator
 from pathlib import PurePath
 
-# "@@ -12,3 +14,2 @@": the old side spans 3 lines; the new side starts at line
-# 14 and spans 2 lines. A missing count means 1.
-HUNK_HEADER = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+from cpp_linter_hooks.util import run
+
+# A name that no line of code has, so that "++ i;" is not read as a "+++ " header.
+PREFIX = "cpp-linter-hooks:"
+# "@@ -12,3 +14,2 @@" means 2 lines from line 14. A missing count means 1.
+HUNK_HEADER = re.compile(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@")
+# git's name for a tree without files.
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 LineRanges = list[list[int]]
 
 
-def diff_range() -> list[str]:
-    """Return the git diff arguments for the changes being checked.
-
-    pre-commit and prek set PRE_COMMIT_FROM_REF and PRE_COMMIT_TO_REF for
-    ``run --from-ref ... --to-ref ...`` and for the pre-push stage. Otherwise
-    the hook checks a commit, so the changes are the staged ones.
-    """
-    from_ref = os.environ.get("PRE_COMMIT_FROM_REF")
-    to_ref = os.environ.get("PRE_COMMIT_TO_REF")
-    if from_ref and to_ref:
-        return [f"{from_ref}...{to_ref}"]
-    return ["--cached"]
-
-
-def _git_diff(args: list[str]) -> str | None:
-    """Run ``git diff`` and return its output, or None if git fails."""
-    command = [
-        "git",
-        "-c",
-        "core.quotePath=false",
-        "diff",
-        "--relative",
-        "--no-color",
-        "--no-ext-diff",
-        *args,
-    ]
+def _git(*args: str) -> str | None:
+    """Return the output of a git command, or None if it fails."""
+    command = ["git", "-c", "core.quotePath=false", *args]
     try:
-        sp = subprocess.run(command, capture_output=True, check=False, timeout=60)
+        sp = run(command, errors="surrogateescape", timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if sp.returncode != 0:
-        return None
-    return sp.stdout.decode("utf-8", errors="surrogateescape")
+    return sp.stdout if sp.returncode == 0 else None
 
 
 def normalize(path: str) -> str:
-    """Return a path in the form git prints it, relative and with "/"."""
-    # PurePath also drops "./" segments.
+    """Return a path as git prints it: relative, with "/" and without "./"."""
     return PurePath(path).as_posix()
 
 
-def _unquote_path(path: str) -> str:
-    """Undo git's C-style quoting of unusual file names."""
-    if len(path) >= 2 and path[0] == path[-1] == '"':
-        raw = codecs.escape_decode(path[1:-1].encode("utf-8"))[0]
-        return raw.decode("utf-8", errors="surrogateescape")
-    return path
-
-
-def _count(group: str | None) -> int:
-    """Return a hunk header's line count, which is 1 when git leaves it out."""
-    return 1 if group is None else int(group)
-
-
-def _skip_hunk_body(lines: Iterator[str], count: int) -> None:
-    """Consume the next count lines of a hunk.
-
-    They are skipped, not parsed, because an added line such as "++ i;"
-    looks like a "+++ " file header. "\\ No newline at end of file" is not
-    one of the hunk's lines.
-    """
-    while count > 0:
-        line = next(lines, None)
-        if line is None:
-            return
-        if line[:1] in ("+", "-", " "):
-            count -= 1
-
-
-def _parse_added_lines(diff: str) -> dict[str, LineRanges]:
-    """Return the added line ranges of each file in a ``git diff -U0`` output."""
-    ranges: dict[str, LineRanges] = {}
-    current: LineRanges | None = None
-    lines = iter(diff.splitlines())
-    for line in lines:
-        if line.startswith("+++ "):
-            name = _unquote_path(line[4:].rstrip("\t"))
-            current = (
-                None
-                if name == "/dev/null"
-                else ranges.setdefault(name.removeprefix("b/"), [])
-            )
-            continue
-        match = HUNK_HEADER.match(line)
-        if match is None:
-            continue
-        start, count = int(match.group(2)), _count(match.group(3))
-        if count > 0 and current is not None:
-            current.append([start, start + count - 1])
-        _skip_hunk_body(lines, _count(match.group(1)) + count)
-    return ranges
+def _added_lines(diff: str) -> dict[str, LineRanges]:
+    """Return the added lines of each file in the output of git diff -U0."""
+    added: dict[str, LineRanges] = {}
+    ranges: LineRanges = []
+    for line in diff.split("\n"):
+        if line.startswith((f"+++ {PREFIX}", f'+++ "{PREFIX}')):
+            name = line[4:].rstrip("\t")
+            if name.startswith('"'):  # git quotes unusual names as Python does.
+                name = ast.literal_eval(name)
+            ranges = added.setdefault(name.removeprefix(PREFIX), [])
+        elif match := HUNK_HEADER.match(line):
+            start, count = int(match[1]), int(match[2] or 1)
+            if count:
+                ranges.append([start, start + count - 1])
+    return added
 
 
 def changed_lines(files: list[str]) -> dict[str, LineRanges] | None:
-    """Return the added line ranges of each file, keyed by the given path.
+    """Return the added line ranges of each file.
 
-    Returns None when the changed lines are unknown and every line should be
-    checked: outside a git repository, or when a file has no changes, which
-    means the hook runs on files that were not changed (``--all-files`` or
-    ``--files``). A file that is changed but has no added lines, for example
-    a pure rename, maps to an empty list.
+    Returns None when every line should be checked: outside a git repository, or
+    when a file has no changes, as with --all-files. A renamed file without other
+    changes has an empty list.
     """
-    if not files:
+    # pre-commit and prek set these for the pre-push stage and for --from-ref.
+    from_ref = os.environ.get("PRE_COMMIT_FROM_REF")
+    to_ref = os.environ.get("PRE_COMMIT_TO_REF")
+    base, changes = "HEAD", ["--cached"]
+    if from_ref and to_ref:
+        base = (_git("merge-base", from_ref, to_ref) or "").strip()
+        changes = [base, to_ref]
+    diff = ["diff", "--relative", "--no-color", "--no-ext-diff", "--ignore-submodules"]
+    names = (_git(*diff, "--name-only", "-z", *changes) or "").split("\0")
+    if not files or not {normalize(file) for file in files}.issubset(names):
         return None
-    revisions = diff_range()
-    names = _git_diff(["--name-only", "-z", *revisions])
-    if names is None:
+    # Compare with the files on disk, because an earlier hook such as clang-format
+    # may have changed them.
+    diff += ["-U0", f"--dst-prefix={PREFIX}"]
+    lines = _git(*diff, base)
+    if lines is None:  # Before the first commit there is no HEAD.
+        lines = _git(*diff, EMPTY_TREE)
+    if lines is None:
         return None
-    changed = set(names.split("\0"))
-    normalized = {path: normalize(path) for path in files}
-    if any(name not in changed for name in normalized.values()):
-        return None
-    # The files on disk differ from the commit when an earlier hook, such as
-    # clang-format, changed them. Then compare the files on disk, so that the
-    # line numbers match what the clang tools read.
-    is_commit = revisions == ["--cached"]
-    checked_version = [] if is_commit else [os.environ["PRE_COMMIT_TO_REF"]]
-    if _git_diff(["--quiet", *checked_version, "--", *files]) is None:
-        from_ref = os.environ.get("PRE_COMMIT_FROM_REF", "")
-        revisions = ["HEAD"] if is_commit else ["--merge-base", from_ref]
-
-    diff = _git_diff(["-U0", "--src-prefix=a/", "--dst-prefix=b/", *revisions])
-    if diff is None:
-        return None
-    added = _parse_added_lines(diff)
-    return {path: added.get(name, []) for path, name in normalized.items()}
+    added = _added_lines(lines)
+    return {file: added.get(normalize(file), []) for file in files}
