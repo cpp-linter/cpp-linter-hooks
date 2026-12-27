@@ -53,7 +53,7 @@ jobs:
           TAG: ${{ steps.draft.outputs.tag }}
         run: |
           sed -E -i "s/^([[:space:]]*rev: )v[0-9]+\.[0-9]+\.[0-9]+/\1${TAG}/" \
-            README.md examples/*/README.md
+            README.md docs/examples.md
           git diff --stat
 
       # The cpp-linter-publisher App (the org's RELEASE_APP_CLIENT_ID variable

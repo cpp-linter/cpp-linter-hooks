@@ -86,7 +86,7 @@ changes. Add `--all-lines` to see all of them, or `--fix` to apply clang-tidy's 
   styles, dry run, formatting only changed lines, comparison with mirrors-clang-format
 - <a id="without-network-access"></a>[Clang tool version](https://github.com/cpp-linter/cpp-linter-hooks/blob/main/docs/versions.md): available versions,
   pre-commit.ci, Renovate, offline use
-- <a id="examples"></a>[Examples](https://github.com/cpp-linter/cpp-linter-hooks/blob/main/examples/README.md):
+- <a id="examples"></a>[Examples](https://github.com/cpp-linter/cpp-linter-hooks/blob/main/docs/examples.md):
   CMake, Meson, large projects, monorepos, GitHub Actions
 
 ## Used by
