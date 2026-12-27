@@ -1031,7 +1031,11 @@ def test_repair_checks_joins_split_check_lists(args, expected):
 
 @pytest.mark.parametrize(
     ("arg", "expected"),
-    [('--checks="boost-*"', "--checks=boost-*"), ("--checks='-*'", "--checks=-*")],
+    [
+        ('--checks="boost-*"', "--checks=boost-*"),
+        ("--checks='-*'", "--checks=-*"),
+        ('--checks="-*,\nboost-*"', "--checks=-*,\nboost-*"),
+    ],
 )
 def test_repair_checks_removes_quotes_inside_the_value(arg, expected):
     repaired, notes = repair_checks([arg])

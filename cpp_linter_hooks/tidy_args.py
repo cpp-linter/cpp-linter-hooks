@@ -71,7 +71,7 @@ def repair_checks(args: list[str]) -> tuple[list[str], list[str]]:
             continue
         while rest and CHECK.fullmatch(rest[0]):
             joined += "," + rest.pop(0)
-        value = re.sub(r"""^(['"])(.*)\1$""", r"\2", joined[match.end() :])
+        value = re.sub(r"""(?s)^(['"])(.*)\1$""", r"\2", joined[match.end() :])
         fixed = match[0] + value
         repaired.append(fixed)
         if joined != arg:
