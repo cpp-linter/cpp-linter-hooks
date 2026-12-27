@@ -47,9 +47,13 @@ NOISE = re.compile(
     r"|\[\d+/\d+\] Processing file .*\.)$\n?",
     re.MULTILINE,
 )
-# Where a warning or error starts.
+# clang-tidy prints this for every file when it runs without a database.
+NO_DATABASE = "Error while trying to load a compilation database:"
+# Where a warning or error starts, and where the message above starts and ends.
 DIAGNOSTIC_START = re.compile(
-    r"^(?=(?:.+:\d+:\d+: )?(?:warning|error): )", re.MULTILINE
+    rf"^(?=(?:.+:\d+:\d+: )?(?:warning|error): |{NO_DATABASE})"
+    r"|(?<=^Running without flags\.\n)",
+    re.MULTILINE,
 )
 # The path of a diagnostic or note.
 DIAGNOSTIC_PATH = re.compile(r"^.+?(?=:\d+:\d+: )", re.MULTILINE)
@@ -78,7 +82,11 @@ def _combine(outputs: list[str]) -> str:
     for output in outputs:
         for text in DIAGNOSTIC_START.split(output):
             text = text.rstrip("\n")
-            unique.setdefault(DIAGNOSTIC_PATH.sub(_relative, text), text)
+            key = DIAGNOSTIC_PATH.sub(_relative, text)
+            if text.startswith(NO_DATABASE):
+                # The file and its folder come first, and then the reason.
+                key = text.rpartition(" or any parent directory\n")[2]
+            unique.setdefault(key, text)
     return "\n".join(text for text in unique.values() if text)
 
 

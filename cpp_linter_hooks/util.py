@@ -36,6 +36,16 @@ def log(message: str) -> None:
     print(message, file=sys.stderr)
 
 
+def show(output: str) -> None:
+    """Print the result of the hook.
+
+    pre-commit and prek expect UTF-8, but Python on Windows writes in an encoding
+    that cannot print every character of the source code.
+    """
+    sys.stdout.reconfigure(encoding="utf-8")
+    print(output)
+
+
 def run(command: list[str], **settings) -> subprocess.CompletedProcess:
     """Run a command and capture its output."""
     settings = {"encoding": "utf-8", "errors": "replace", **settings}

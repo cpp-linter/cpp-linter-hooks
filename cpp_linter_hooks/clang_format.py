@@ -3,6 +3,7 @@
 import os
 from itertools import takewhile
 
+from cpp_linter_hooks import util
 from cpp_linter_hooks.changed_lines import changed_lines
 from cpp_linter_hooks.util import Stop, file_argument, find_tool, hook_parser, log, run
 
@@ -77,7 +78,7 @@ def main() -> int:
     """Run clang-format as a command-line entry point."""
     retval, output = run_clang_format()
     if retval != 0 and output.strip():
-        print(output)
+        util.show(output)
     return retval
 
 

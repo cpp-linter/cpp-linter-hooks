@@ -715,6 +715,25 @@ def test_summary_shows_a_header_warning_once(path, shown):
     assert output.count("warning: x") == shown + 2
 
 
+def test_summary_shows_each_database_error_once():
+    message = (
+        "Error while trying to load a compilation database:\n"
+        'Could not auto-detect compilation database for file "{0}/x.cpp"\n'
+        "No compilation database found in /repo/{0} or any parent directory\n"
+        "json-compilation-database: {1}\n"
+        "Running without flags.\n"
+    )
+    missing = message.format("a", "No such file or directory")
+    repeated = message.format("b", "No such file or directory")
+    invalid = message.format("c", "Expected array.")
+    warnings = "In file included from b/x.cpp:1:\n./b.h:1:1: warning: x\n"
+
+    output = summarize([missing, repeated + warnings, invalid], verbose=False)
+
+    assert output.startswith(missing + warnings + invalid.rstrip())
+    assert "/repo/b" not in output
+
+
 def test_hook_options_are_not_passed_to_clang_tidy(mock_resolve, mock_exec, capsys):
     run_clang_tidy(
         [

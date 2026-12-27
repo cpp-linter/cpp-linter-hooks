@@ -9,7 +9,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from cpp_linter_hooks import compile_db, tidy_output
+from cpp_linter_hooks import compile_db, tidy_output, util
 from cpp_linter_hooks.changed_lines import LineRanges, changed_lines, normalize
 from cpp_linter_hooks.compile_commands import write_corrected_database
 from cpp_linter_hooks.tidy_args import (
@@ -227,7 +227,7 @@ def main() -> int:
     """Run clang-tidy as a command-line entry point."""
     retval, output = run_clang_tidy()
     if retval != 0:
-        print(output)
+        util.show(output)
     return retval
 
 
