@@ -1,293 +1,138 @@
-"""Shared helpers for finding and installing clang tool wheels."""
+"""Helpers that both hooks share: run commands, find and install the clang tools."""
 
-import contextlib
-import logging
+import glob
 import os
 import re
 import shutil
 import subprocess
 import sys
 import sysconfig
-from functools import lru_cache
-from pathlib import Path
+from argparse import ArgumentParser
 
-LOG = logging.getLogger(__name__)
+# Holds one install for each --version, because pre-commit shares one environment
+# between all projects that use the same version of the hooks.
+VERSIONS_DIR = os.path.join(sys.prefix, "cpp-linter-hooks")
+
+
+class Stop(Exception):
+    """Ends the hook. The arguments are its exit code and its output."""
+
+
+def hook_parser(tool: str, **settings) -> ArgumentParser:
+    """Return a parser with the options that both hooks have."""
+    parser = ArgumentParser(**settings)
+    parser.add_argument(
+        "--version",
+        help=f"Version of {tool} to install and run; defaults to the latest on PyPI",
+    )
+    parser.add_argument(
+        "-v", "--verbose", action="store_true", help="Enable verbose output"
+    )
+    return parser
+
+
+def log(message: str) -> None:
+    """Print a message that pre-commit shows with "verbose: true"."""
+    print(message, file=sys.stderr)
+
+
+def run(command: list[str], **settings) -> subprocess.CompletedProcess:
+    """Run a command and capture its output."""
+    settings = {"encoding": "utf-8", "errors": "replace", **settings}
+    return subprocess.run(command, capture_output=True, check=False, **settings)
 
 
 def file_argument(arg: str) -> str:
-    """Return a file name that a clang tool cannot read as an option.
-
-    pre-commit passes file names as they are, so a file named
-    ``--load=plugin.cpp`` would make clang-tidy load a plugin, and one named
-    ``--files=list.cpp`` would make clang-format format the files listed in it.
-    Such a name gets a ``./`` prefix.
-    """
-    if arg.startswith("-") and os.path.isfile(arg):
-        return f"./{arg}"
-    return arg
+    """Put "./" before a file name such as "--load=x.cpp", which looks like an option."""
+    return f"./{arg}" if arg.startswith("-") and os.path.isfile(arg) else arg
 
 
-@lru_cache(maxsize=1)
-def _env_paths() -> dict[str, str]:
-    """Return this Python environment's install paths, which never change at runtime."""
-    return sysconfig.get_paths()
-
-
-def _dist_name(tool: str) -> str:
-    """Return the normalized distribution name, as in ``clang_format``."""
-    return re.sub(r"[-_.]+", "_", tool).lower()
-
-
-def _wheel_version(tool: str, site_dirs) -> str | None:
-    """Return the version of the *tool* wheel installed in one of *site_dirs*.
-
-    The version comes from the wheel's ``<name>-<version>.dist-info`` directory
-    name, which needs neither the network nor a subprocess, and avoids parsing
-    the large METADATA file the way ``importlib.metadata.version`` does. A wheel
-    counts only once its ``RECORD`` file exists: pip writes it last, so a wheel
-    another hook process is still installing is not used half-written.
-    """
-    prefix = f"{_dist_name(tool)}-"
-    suffix = ".dist-info"
-    for site_dir in site_dirs:
-        try:
-            names = os.listdir(site_dir)
-        except OSError:
-            continue
-        for name in names:
-            lower = name.lower()
-            if (
-                lower.startswith(prefix)
-                and lower.endswith(suffix)
-                and os.path.isfile(os.path.join(site_dir, name, "RECORD"))
-            ):
-                return name[len(prefix) : -len(suffix)]
-    return None
-
-
-def _installed_wheel_version(tool: str) -> str | None:
-    """Return the version of the *tool* wheel installed in this Python environment.
-
-    pre-commit installs ``additional_dependencies`` (and every wheel this hook
-    installed on an earlier run without ``--version``) into the hook's own
-    environment.
-    """
-    paths = _env_paths()
-    return _wheel_version(tool, dict.fromkeys((paths["purelib"], paths["platlib"])))
-
-
-def _version_satisfies(installed: str, requested: str | None) -> bool:
-    """Return whether *installed* matches ``--version`` (exact or prefix)."""
-    if requested is None:
-        return True
-    return installed == requested or installed.startswith(f"{requested}.")
-
-
-def _env_executable(tool: str) -> str | None:
-    """Return *tool* from this Python environment's scripts directory, if any."""
-    return shutil.which(tool, path=_env_paths()["scripts"])
-
-
-def _find_installed_wheel(tool: str, version: str | None) -> tuple[Path, str] | None:
-    """Return (path, version) of an installed wheel that satisfies *version*.
-
-    Only the executable the wheel installed into this environment counts: a
-    tool found elsewhere on PATH may be a different version.
-    """
-    installed = _installed_wheel_version(tool)
-    if installed is None or not _version_satisfies(installed, version):
-        return None
-    path = _env_executable(tool)
-    if path is None:
-        return None
-    return Path(path), installed
-
-
-def _versions_dir() -> str:
-    """Return the directory that holds one install per requested ``--version``.
-
-    pre-commit shares one hook environment between all projects on a machine
-    that use the same ``rev``. Each version gets its own directory there, so
-    projects that ask for different versions do not replace each other's wheel.
-    """
-    return os.path.join(sys.prefix, "cpp-linter-hooks")
-
-
-def _versioned_executable(tool: str, target: str) -> str | None:
-    """Return the executable inside a wheel installed with ``pip --target``.
-
-    The wheel's own console script cannot run from there, because its package
-    is not on ``sys.path``, so this returns the binary the wheel ships: in
-    ``<package>/data/bin`` (or ``<package>/bin`` in old clang-format wheels).
-    """
-    package = os.path.join(target, _dist_name(tool))
-    bin_dirs = (os.path.join(package, "data", "bin"), os.path.join(package, "bin"))
-    return shutil.which(tool, path=os.pathsep.join(bin_dirs))
-
-
-def _version_key(version: str) -> tuple[int, ...]:
-    """Return a sortable key for a release version such as ``21.1.8``."""
-    return tuple(int(part) for part in version.split(".") if part.isdigit())
-
-
-def _find_versioned_install(tool: str, version: str) -> tuple[Path, str] | None:
-    """Return (path, version) of the newest finished install that matches *version*.
-
-    An install counts only once its ``RECORD`` file exists, so a directory left
-    behind by an interrupted ``pip install`` is never used.
-    """
-    base = _versions_dir()
-    try:
-        names = os.listdir(base)
-    except OSError:
-        return None
-    prefix = f"{tool}-"
+def _find_in(folder: str, bins: str, tool: str, version: str | None) -> list[tuple]:
+    """Return the complete wheels of a tool in a folder that match *version*."""
     found = []
-    for name in names:
-        # Each directory is named after the --version it was installed for,
-        # so only directories for a related version need to be read.
-        requested = name[len(prefix) :]
-        if not name.startswith(prefix) or not (
-            _version_satisfies(requested, version)
-            or _version_satisfies(version, requested)
-        ):
-            continue
-        target = os.path.join(base, name)
-        installed = _wheel_version(tool, [target])
-        if installed is None or not _version_satisfies(installed, version):
-            continue
-        executable = _versioned_executable(tool, target)
-        if executable:
-            found.append((_version_key(installed), Path(executable), installed))
-    if not found:
-        return None
-    _, path, installed = max(found, key=lambda item: item[0])
-    return path, installed
+    package = tool.replace("-", "_")
+    # pip writes RECORD last, so a wheel without it is not complete.
+    for record in glob.glob(f"{package}-*.dist-info/RECORD", root_dir=folder):
+        installed = record.split("-", 1)[1].partition(".dist-info")[0]
+        path = shutil.which(tool, path=bins)
+        if path and (version is None or f"{installed}.".startswith(f"{version}.")):
+            numbers = [int(n) for n in re.findall(r"\d+", installed)]
+            found.append((numbers, path, installed))
+    return found
 
 
-def _find_installed(tool: str, version: str | None) -> tuple[Path, str] | None:
-    """Return (path, version) of an installed tool that satisfies *version*.
+def _find_installed(tool: str, version: str | None) -> tuple[str, str] | None:
+    """Return the path and version of an installed tool that matches *version*.
 
-    The wheel in the hook environment (from ``additional_dependencies``, or from
-    a run without ``--version``) comes first; then the per-version installs.
-    A run without ``--version`` never uses a per-version install, which another
-    project may have asked for.
+    The wheel in the hook's environment comes first, for example one from
+    additional_dependencies. Without a version it is the only one that counts,
+    because another project may have asked for the others.
     """
-    installed = _find_installed_wheel(tool, version)
-    if installed is None and version is not None:
-        installed = _find_versioned_install(tool, version)
-    return installed
+    paths = sysconfig.get_paths()
+    found = _find_in(paths["purelib"], paths["scripts"], tool, version)
+    found += _find_in(paths["platlib"], paths["scripts"], tool, version)
+    if version and not found:
+        for name in glob.glob(f"{tool}-*", root_dir=VERSIONS_DIR):
+            folder = os.path.join(VERSIONS_DIR, name)
+            package = os.path.join(folder, tool.replace("-", "_"))
+            # Old clang-format wheels have no "data" folder.
+            bins = os.pathsep.join([f"{package}/data/bin", f"{package}/bin"])
+            found += _find_in(folder, bins, tool, version)
+    return max(found)[1:] if found else None
 
 
-# Seconds to wait for another hook process to finish installing.
-_INSTALL_LOCK_TIMEOUT = 300
-
-
-@contextlib.contextmanager
-def _install_lock():
-    """Let one hook process at a time install tools into this environment.
-
-    pre-commit and prek run the hook on batches of files in parallel. Without
-    the lock, every batch runs ``pip install`` into the same directory at once.
-    If the lock is not free within 5 minutes, or the file system does not support
-    locks (some NFS mounts), the hook runs unlocked, as before. The limit also
-    covers a stale lock file left by a crashed process.
-    filelock is imported here because it is only needed to install, and
-    importing it takes longer than a whole hook run that finds the tool.
-    """
-    from filelock import FileLock
-
-    lock = FileLock(os.path.join(sys.prefix, ".cpp-linter-hooks-install.lock"))
-    try:
-        lock.acquire(timeout=_INSTALL_LOCK_TIMEOUT)
-    except (OSError, NotImplementedError) as exc:  # filelock.Timeout is an OSError
-        LOG.warning("Installing without a lock: %s", exc)
-        lock = None
-    try:
-        yield
-    finally:
-        if lock is not None:
-            lock.release()
-
-
-def _install_tool(tool: str, version: str | None) -> str | None:
-    """Install *tool* with pip and return an error message if that fails.
-
-    pip picks the version, so it uses the package index from the user's pip
-    configuration (``PIP_INDEX_URL``, ``pip.conf``). Without *version* the
-    newest wheel goes into the hook environment. ``--version=21`` installs the
-    newest 21.x wheel (``clang-tidy==21.*``), and ``--version=21.1.8`` that
-    release, into its own directory under :func:`_versions_dir`.
-    """
+def _install(tool: str, version: str | None) -> None:
+    """Install the wheel of a tool with pip."""
     command = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check"]
-    if version is None:
-        requirement = tool
-        command.append(requirement)
-    else:
-        # A full release such as 21.1.8 is installed exactly; a shorter one
-        # such as 21 picks the newest matching release.
-        exact = version.count(".") >= 2
-        requirement = f"{tool}=={version}" if exact else f"{tool}=={version}.*"
-        target = os.path.join(_versions_dir(), f"{tool}-{version}")
-        # Remove what an interrupted install left behind; pip --target does
-        # not replace an existing directory.
+    requirement = tool
+    if version:
+        # 21.1.8 is one release, but 21 means the newest 21.x.
+        requirement += f"=={version}" + ("" if version.count(".") >= 2 else ".*")
+        target = os.path.join(VERSIONS_DIR, f"{tool}-{version}")
+        # pip does not replace what an interrupted install left behind.
         shutil.rmtree(target, ignore_errors=True)
-        command += [requirement, "--target", target]
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
-    if result.returncode == 0:
-        return None
-    return (
-        f"pip could not install {requirement}:\n{result.stderr.strip()}\n"
-        f"Run `pip index versions {tool}` to see the available versions."
-    )
-
-
-def resolve_install_with_diagnostics(
-    tool: str, version: str | None, verbose: bool = False
-) -> tuple[Path | None, str | None]:
-    """Find or install a tool, returning a user-facing error if that fails.
-
-    A wheel already installed in the hook's environment is used as is when it
-    matches ``--version`` (or when no version was given), so pinned
-    ``additional_dependencies`` are kept and the hook works offline. So is an
-    earlier per-version install that matches ``--version``. Otherwise pip
-    installs it.
-
-    Installing runs under :func:`_install_lock`, so when several hook processes
-    start at once, one installs and the others wait and then use its wheel.
-    """
-    # The version also names a directory that is deleted before installing.
-    if version is not None and not re.fullmatch(r"\d+(\.\d+)*", version):
-        return None, (
-            f"Invalid {tool} --version '{version}': use a version number such as "
-            "21 or 21.1.8."
+        command += ["--target", target]
+    # Unlike the clang tools, pip prints in the system's encoding, such as GBK.
+    result = run([*command, requirement], encoding=None)
+    if result.returncode != 0:
+        raise Stop(
+            1,
+            f"pip could not install {requirement}:\n{result.stderr.strip()}\n"
+            f"Run `pip index versions {tool}` to see the available versions.",
         )
-    installed = _find_installed(tool, version)
+
+
+def find_tool(tool: str, version: str | None, verbose: bool) -> str:
+    """Return the path of a clang tool, and install it first if necessary."""
+    # The version also names a folder that is deleted before installing.
+    if version is not None and not re.fullmatch(r"\d+(\.\d+)*", version):
+        raise Stop(
+            1,
+            f"Invalid {tool} --version '{version}': use a version number such as "
+            "21 or 21.1.8.",
+        )
     action = "Using installed"
+    installed = _find_installed(tool, version)
     if installed is None:
-        with _install_lock():
-            # Another hook process may have installed it while this one waited.
+        from filelock import FileLock  # Slow to import, and only needed here.
+
+        # Several hook processes can start at once, but only one may install.
+        lock = FileLock(os.path.join(sys.prefix, ".cpp-linter-hooks-install.lock"))
+        try:
+            lock.acquire(timeout=300)
+        except (OSError, NotImplementedError) as e:  # A timeout, or no lock support.
+            log(f"Installing without a lock: {e}")
+        try:
             installed = _find_installed(tool, version)
             if installed is None:
-                error = _install_tool(tool, version)
-                if error is not None:
-                    return None, error
-                installed = _find_installed(tool, version)
-                if installed is None:
-                    return None, f"pip installed {tool}, but its executable is missing."
                 action = "Installed"
-    path, installed_version = installed
+                _install(tool, version)
+                installed = _find_installed(tool, version)
+        finally:
+            lock.release()
+        if installed is None:
+            raise Stop(1, f"pip installed {tool}, but its executable is missing.")
+    path, found_version = installed
     if verbose:
-        print(
-            f"{action} {tool} Python wheel version {installed_version}",
-            file=sys.stderr,
-        )
-    return path, None
-
-
-def resolve_install(tool: str, version: str | None) -> Path | None:
-    """Find or install a tool, logging the error if that fails."""
-    path, error = resolve_install_with_diagnostics(tool, version)
-    if error is not None:
-        LOG.error(error)
+        log(f"{action} {tool} Python wheel version {found_version}")
     return path

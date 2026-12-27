@@ -290,9 +290,7 @@ def test_cross_compiler_that_does_not_answer(repo, probe, monkeypatch):
 def commands(repo, monkeypatch):
     """Run the hook without clang-tidy; record its commands."""
     recorded = []
-    monkeypatch.setattr(
-        clang_tidy, "resolve_install_with_diagnostics", lambda *_: ("tidy", None)
-    )
+    monkeypatch.setattr(clang_tidy, "find_tool", lambda *_: "tidy")
     monkeypatch.setattr(
         clang_tidy,
         "_exec_clang_tidy",
