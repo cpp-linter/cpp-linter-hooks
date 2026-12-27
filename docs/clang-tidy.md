@@ -82,7 +82,7 @@ clang-tidy...............................................................Failed
 - hook id: clang-tidy
 - exit code: 1
 
-/home/runner/work/cpp-linter-hooks/cpp-linter-hooks/testing/main.c:4:13: warning: statement should be inside braces [readability-braces-around-statements]
+/home/runner/work/cpp-linter-hooks/cpp-linter-hooks/tests/samples/main.c:4:13: warning: statement should be inside braces [readability-braces-around-statements]
     for (;;)
             ^
              {

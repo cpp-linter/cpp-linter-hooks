@@ -10,9 +10,7 @@ __pycache__
 venv
 .venv
 result.txt
-testing/main.c
-*/*compile_commands.json
-testing/benchmark_results.txt
+compile_commands.json
 
 # Ignore Python wheel packages (clang-format, clang-tidy)
 clang-tidy-1*

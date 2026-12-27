@@ -48,8 +48,8 @@ def test_all_arguments_have_help():
 @pytest.fixture(scope="function")
 def generate_compilation_database():
     subprocess.run(["mkdir", "-p", "build"], check=True)
-    subprocess.run(["cmake", "-Bbuild", "testing/"], check=True)
-    subprocess.run(["cmake", "-Bbuild", "testing/"], check=True)
+    subprocess.run(["cmake", "-Bbuild", "tests/samples/"], check=True)
+    subprocess.run(["cmake", "-Bbuild", "tests/samples/"], check=True)
 
 
 @pytest.mark.benchmark
@@ -67,8 +67,8 @@ def generate_compilation_database():
 )
 def test_run_clang_tidy_valid(args, expected_retval):
     # copy test file to tmp_path to prevent modifying repo data
-    test_file = Path("testing/main.c")
-    test_file.write_bytes(Path("testing/main.c").read_bytes())
+    test_file = Path("tests/samples/main.c")
+    test_file.write_bytes(Path("tests/samples/main.c").read_bytes())
     ret, output = run_clang_tidy(args + [str(test_file)])
     assert ret == expected_retval
     print(output)
@@ -1471,8 +1471,8 @@ def test_no_database_in_any_parent(no_compile_db):
     assert not any(find_near_files(["a.cpp", "b.cpp", "src/c.cpp"]))
 
 
-def test_testing_dir_uses_its_compile_flags():
-    assert any(find_near_files(["testing/main.c"]))
+def test_samples_dir_uses_its_compile_flags():
+    assert any(find_near_files(["tests/samples/main.c"]))
 
 
 @pytest.mark.parametrize(

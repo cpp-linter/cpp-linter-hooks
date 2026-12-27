@@ -56,9 +56,9 @@ jobs:
           fail_ci_if_error: true # optional (default = false)
           verbose: true # optional (default = false)
       - name: Test cpp-linter-hooks
-        run: bash testing/run.sh
+        run: bash tests/pre-commit/run.sh
       - name: Test cpp-linter-hooks with prek
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
-        run: bash testing/run.sh
+        run: bash tests/pre-commit/run.sh
         env:
           RUNNER: prek

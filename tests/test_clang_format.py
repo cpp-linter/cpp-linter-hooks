@@ -36,10 +36,10 @@ def test_all_arguments_have_help():
 def test_run_clang_format_valid(args, expected_retval, tmp_path):
     # copy test file to tmp_path to prevent modifying repo data
     test_file = tmp_path / "main.c"
-    test_file.write_bytes(Path("testing/main.c").read_bytes())
+    test_file.write_bytes(Path("tests/samples/main.c").read_bytes())
     ret = run_clang_format(args + [str(test_file)])
     assert ret == expected_retval
-    assert test_file.read_text() == Path("testing/good.c").read_text()
+    assert test_file.read_text() == Path("tests/samples/good.c").read_text()
 
 
 @pytest.mark.benchmark
@@ -72,7 +72,7 @@ def test_run_clang_format_invalid(args, expected_retval, tmp_path):
 def test_run_clang_format_dry_run_unformatted(tmp_path):
     """Dry-run detects unformatted files and returns non-zero."""
     test_file = tmp_path / "main.c"
-    test_file.write_bytes(Path("testing/main.c").read_bytes())
+    test_file.write_bytes(Path("tests/samples/main.c").read_bytes())
     ret, output = run_clang_format(["--dry-run", "--style=Google", str(test_file)])
     assert ret == 1  # Should report failure (unformatted)
     assert output.strip()  # Should report which file needs formatting
@@ -81,7 +81,7 @@ def test_run_clang_format_dry_run_unformatted(tmp_path):
 def test_run_clang_format_short_dry_run_fails_unformatted(tmp_path):
     """-n is short for --dry-run, so it also fails on unformatted files."""
     test_file = tmp_path / "main.c"
-    test_file.write_bytes(Path("testing/main.c").read_bytes())
+    test_file.write_bytes(Path("tests/samples/main.c").read_bytes())
     ret, output = run_clang_format(["-n", "--style=Google", str(test_file)])
     assert ret == 1
     assert "clang-format-violations" in output
@@ -100,7 +100,7 @@ def test_run_clang_format_dry_run_on_a_file_that_is_not_utf8(tmp_path):
 def test_run_clang_format_dry_run_formatted(tmp_path):
     """Dry-run on already-formatted files returns success."""
     test_file = tmp_path / "good.c"
-    test_file.write_bytes(Path("testing/good.c").read_bytes())
+    test_file.write_bytes(Path("tests/samples/good.c").read_bytes())
     ret, output = run_clang_format(["--dry-run", "--style=Google", str(test_file)])
     assert ret == 0  # Already formatted
     assert not output.strip()  # No diff output
@@ -111,7 +111,7 @@ def test_run_clang_format_verbose(tmp_path):
     """Test that verbose option works and provides detailed output."""
     # copy test file to tmp_path to prevent modifying repo data
     test_file = tmp_path / "main.c"
-    test_file.write_bytes(Path("testing/main.c").read_bytes())
+    test_file.write_bytes(Path("tests/samples/main.c").read_bytes())
 
     # Test with verbose flag
     ret, _ = run_clang_format(["--verbose", "--style=Google", str(test_file)])
@@ -120,14 +120,14 @@ def test_run_clang_format_verbose(tmp_path):
     assert ret == 0
     # Should have verbose output (will be printed to stderr, not returned)
     # The function should still return successfully
-    assert test_file.read_text() == Path("testing/good.c").read_text()
+    assert test_file.read_text() == Path("tests/samples/good.c").read_text()
 
 
 @pytest.mark.benchmark
 def test_run_clang_format_verbose_error(tmp_path):
     """Test that verbose option provides useful error information."""
     test_file = tmp_path / "main.c"
-    test_file.write_bytes(Path("testing/main.c").read_bytes())
+    test_file.write_bytes(Path("tests/samples/main.c").read_bytes())
 
     # Test with verbose flag and invalid style
     ret, output = run_clang_format(
