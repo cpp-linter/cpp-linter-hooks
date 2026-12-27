@@ -1,12 +1,12 @@
-"""Integration tests that mirror the scenarios from testing/pre-commit-config-*.yaml.
+"""Integration tests that mirror the scenarios from tests/pre-commit/*.yaml.
 
 These tests call the hook functions directly and validate end-to-end behaviour
 for the key scenarios exercised by the pre-commit configuration files:
 
-* pre-commit-config.yaml          – basic style-from-file with .clang-format
-* pre-commit-config-version.yaml  – explicit tool versions 16–22
-* pre-commit-config-verbose.yaml  – --verbose / -v flags
-* pre-commit-config-style.yaml    – LLVM, Google, Microsoft, WebKit, Mozilla, Chromium
+* basic.yaml     – basic style-from-file with .clang-format
+* versions.yaml  – explicit tool versions 16–22
+* verbose.yaml   – --verbose / -v flags
+* style.yaml     – LLVM, Google, Microsoft, WebKit, Mozilla, Chromium
 
 Each scenario is a named, parametrized pytest function with explicit assertions
 so failures report the exact case that broke, and new cases can be added by
@@ -21,9 +21,9 @@ import pytest
 from cpp_linter_hooks.clang_format import run_clang_format
 from cpp_linter_hooks.clang_tidy import run_clang_tidy
 
-TESTING_DIR = Path(__file__).parent.parent / "testing"
-MAIN_C = TESTING_DIR / "main.c"
-GOOD_C = TESTING_DIR / "good.c"
+SAMPLES_DIR = Path(__file__).parent / "samples"
+MAIN_C = SAMPLES_DIR / "main.c"
+GOOD_C = SAMPLES_DIR / "good.c"
 
 
 # ---------------------------------------------------------------------------
@@ -45,7 +45,7 @@ def clang_format_workspace(tmp_path, monkeypatch):
 
     monkeypatch.chdir ensures --style=file discovers the config file.
     """
-    shutil.copy(TESTING_DIR / ".clang-format", tmp_path / ".clang-format")
+    shutil.copy(SAMPLES_DIR / ".clang-format", tmp_path / ".clang-format")
     test_file = tmp_path / "main.c"
     test_file.write_bytes(MAIN_C.read_bytes())
     monkeypatch.chdir(tmp_path)
@@ -53,7 +53,7 @@ def clang_format_workspace(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# pre-commit-config.yaml scenario – style-from-file
+# basic.yaml scenario – style-from-file
 # ---------------------------------------------------------------------------
 
 
@@ -91,7 +91,7 @@ def test_clang_format_style_from_file_is_idempotent(clang_format_workspace):
 
 
 # ---------------------------------------------------------------------------
-# pre-commit-config-version.yaml scenario – explicit versions 16–22
+# versions.yaml scenario – explicit versions 16–22
 # ---------------------------------------------------------------------------
 
 
@@ -99,7 +99,7 @@ def test_clang_format_style_from_file_is_idempotent(clang_format_workspace):
 @pytest.mark.parametrize("version", ["16", "17", "18", "19", "20", "21", "22"])
 def test_clang_format_style_from_file_with_version(tmp_path, monkeypatch, version):
     """--style=file combined with an explicit --version reformats the file."""
-    shutil.copy(TESTING_DIR / ".clang-format", tmp_path / ".clang-format")
+    shutil.copy(SAMPLES_DIR / ".clang-format", tmp_path / ".clang-format")
     test_file = tmp_path / "main.c"
     test_file.write_bytes(MAIN_C.read_bytes())
     monkeypatch.chdir(tmp_path)
@@ -117,7 +117,7 @@ def test_clang_format_style_from_file_with_version(tmp_path, monkeypatch, versio
 
 
 # ---------------------------------------------------------------------------
-# pre-commit-config-style.yaml scenario – various style presets
+# style.yaml scenario – various style presets
 # ---------------------------------------------------------------------------
 
 STYLE_PRESETS = ["LLVM", "Google", "Microsoft", "WebKit", "Mozilla", "Chromium"]
@@ -162,7 +162,7 @@ def test_clang_format_style_preset_is_idempotent(style, tmp_path):
 
 @pytest.mark.benchmark
 def test_clang_format_google_style_matches_good_c(unformatted_file):
-    """Google-style formatting of main.c must exactly match testing/good.c."""
+    """Google-style formatting of main.c must exactly match tests/samples/good.c."""
     ret, output = run_clang_format(["--style=Google", str(unformatted_file)])
 
     assert ret == 0
@@ -171,7 +171,7 @@ def test_clang_format_google_style_matches_good_c(unformatted_file):
 
 
 # ---------------------------------------------------------------------------
-# pre-commit-config-verbose.yaml scenario – verbose flags
+# verbose.yaml scenario – verbose flags
 # ---------------------------------------------------------------------------
 
 
@@ -189,7 +189,7 @@ def test_clang_format_verbose_flag_succeeds(verbose_flag, unformatted_file):
 
 
 # ---------------------------------------------------------------------------
-# pre-commit-config-parallel.yaml scenario – parallel clang-tidy
+# parallel.yaml scenario – parallel clang-tidy
 # ---------------------------------------------------------------------------
 
 

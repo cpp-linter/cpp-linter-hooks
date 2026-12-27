@@ -19,5 +19,5 @@ A pre-commit hook repo that auto-installs and runs `clang-format` and `clang-tid
 uv sync --dev          # Install dev deps
 uv run pytest -vv      # Run tests
 uv run coverage run --source=tests,cpp_linter_hooks -m pytest -vv  # With coverage
-bash testing/run.sh    # Integration tests (full pre-commit pipeline)
+bash tests/pre-commit/run.sh  # Integration tests (full pre-commit pipeline)
 ```

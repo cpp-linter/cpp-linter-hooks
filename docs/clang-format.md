@@ -18,8 +18,8 @@ clang-format.............................................................Failed
 Here’s a sample diff showing the formatting applied with `--style=Google`:
 
 ```diff
---- a/testing/main.c
-+++ b/testing/main.c
+--- a/tests/samples/main.c
++++ b/tests/samples/main.c
 @@ -1,3 +1,6 @@
  #include <stdio.h>
 -int main() {for (;;) break; printf("Hello world!\n");return 0;}
