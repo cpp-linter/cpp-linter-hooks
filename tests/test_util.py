@@ -416,3 +416,10 @@ def test_versions_coexist_without_network(base):
             assert Path(find_tool("clang-tidy", version, False)) == path
     run.assert_not_called()
     assert _find_installed("clang-tidy", "21.1.1") is None
+
+
+def test_show_prints_every_character_on_windows():
+    code = "from cpp_linter_hooks.util import show; show('\\u4e2d')"
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    printed = subprocess.check_output([sys.executable, "-c", code], env=env)
+    assert printed.strip().decode() == "\u4e2d"
