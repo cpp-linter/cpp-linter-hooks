@@ -27,7 +27,7 @@ each clone:
 ```yaml
 repos:
   - repo: https://github.com/cpp-linter/cpp-linter-hooks
-    rev: v1.12.0
+    rev: v1.12.1
     hooks:
       - id: clang-format
         args: [--style=file]
