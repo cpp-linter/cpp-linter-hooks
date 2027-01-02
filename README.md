@@ -34,7 +34,9 @@ repos:
       - id: clang-tidy
 ```
 
-`--style=file` loads the style from your `.clang-format` file. clang-tidy needs a little
+`--style=file` loads the style from your `.clang-format` file. The hook formats whole files; add
+[`--lines-changed-only`](https://github.com/cpp-linter/cpp-linter-hooks/blob/main/docs/clang-format.md#format-only-changed-lines)
+to format only the lines that your commit changes. clang-tidy needs a little
 [setup](https://github.com/cpp-linter/cpp-linter-hooks#set-up-clang-tidy).
 
 ## Clang tool version
